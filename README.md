@@ -70,11 +70,16 @@ is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper 
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
 are removed. The question card sends a typed question, can answer detected spoken questions automatically,
 and streams the response from the fake LLM by default into the answer history below the card;
-set `LLM_PROVIDER=gemini` to use the real Gemini adapter. With an empty question field it sends
-the latest unanswered questions, at most three per press, one per line with the instruction to
-answer each separately and numbered; when none are unanswered it falls back to the last two
-transcript sentences. The counter “Вопросов без ответа: N” appears under the field while
-questions heard during answer preparation wait for the next press. The history keeps every
+set `LLM_PROVIDER=gemini` to use the real Gemini adapter. Questions heard while an answer is
+being prepared wait in a collapsible list “Неотвеченные вопросы (N)” under the field: up to ten
+are stored, each row shows the full question text and a checkbox, and the list expands and
+collapses from its header. Tapping a row sends only that question; checkboxes select up to five
+for one request. The action button reads “Ответить все” for up to five questions, “Ответить на
+последние 5” for a longer list, and “Ответить на N” for a selection; sent questions leave the
+list. With an empty question field “Спросить” sends the same batch as the action button, the
+checked questions when any are checked, and falls back to the last two transcript sentences when
+the list is empty. Every unanswered-question request, including a single question, carries the
+instruction to answer each question separately and numbered. The history keeps every
 answer of the session newest first, collapses older answers to their question, and restores the
 stored history after a reload; reset clears it. Answers that need general knowledge instead of
 lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
@@ -414,10 +419,11 @@ same interface.
 ### Answer flow
 
 - `answer.request` with a non-empty `question` answers that question. The client fills an empty
-  field with the latest unanswered questions (at most three per press, one per line prefixed by
-  the instruction to answer each separately and numbered) or, when none are unanswered, the last
-  two transcript sentences. The server falls back to the latest `transcript.final` phrase only
-  when the request carries no question at all.
+  field with the checked unanswered questions when any are checked, otherwise the latest
+  unanswered questions up to five, one per line prefixed by the instruction to answer each
+  separately and numbered; when none are unanswered it falls back to the last two transcript
+  sentences. The server falls back to the latest `transcript.final` phrase only when the request
+  carries no question at all.
 - If there is neither a question nor a final phrase, the server returns `no_question` and never
   calls the LLM.
 - The LLM request contains the question, the lecture context (up to 4000 characters) and the
@@ -437,8 +443,10 @@ same interface.
   in-flight answer as an error until the next restore replaces the history with the stored
   history.
 - While an answer is being prepared, question phrases from new final transcript lines accumulate
-  as unanswered questions and show the counter under the question field. An auto-answered question
-  is not added. The set clears on reset, a new session, or a lost connection.
+  in the collapsible unanswered list under the question field: at most ten are stored, each with
+  its full text and checkbox, and at most five are sent per press. An auto-answered question is
+  not added, and sent questions leave the list. The list clears on reset, a new session, a lost
+  connection or session expiry; a reload starts with it empty.
 - The streaming answer appears at the top of the answer history and announces deltas through
   `aria-live`. Every finished answer shows its question, time and text, collapses to the question
   when a newer answer arrives, expands on tap and supports copy for completed answers; error

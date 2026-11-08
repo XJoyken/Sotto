@@ -1,6 +1,9 @@
 import { useState } from "react"
 
-import { MAX_QUESTIONS_PER_REQUEST } from "@/lib/unansweredQuestions"
+import {
+  MAX_QUESTIONS_PER_REQUEST,
+  unansweredAction,
+} from "@/lib/unansweredQuestions"
 
 type UnansweredQuestionsProps = {
   questions: string[]
@@ -27,18 +30,7 @@ export function UnansweredQuestions({
   const [expanded, setExpanded] = useState(true)
 
   const selectedSet = new Set(selectedQuestions)
-  const latestBatch =
-    questions.length > MAX_QUESTIONS_PER_REQUEST
-      ? questions.slice(-MAX_QUESTIONS_PER_REQUEST)
-      : questions
-  const actionQuestions =
-    selectedQuestions.length > 0 ? selectedQuestions : latestBatch
-  const actionLabel =
-    selectedQuestions.length > 0
-      ? `Ответить на ${selectedQuestions.length}`
-      : questions.length > MAX_QUESTIONS_PER_REQUEST
-        ? `Ответить на последние ${MAX_QUESTIONS_PER_REQUEST}`
-        : "Ответить все"
+  const action = unansweredAction(questions, selectedQuestions)
   const selectionFull = selectedQuestions.length >= MAX_QUESTIONS_PER_REQUEST
 
   return (
@@ -94,11 +86,11 @@ export function UnansweredQuestions({
           </ul>
           <button
             type="button"
-            onClick={() => onSendQuestions(actionQuestions)}
+            onClick={() => onSendQuestions(action.questions)}
             disabled={!canSend}
             className={secondaryButtonClass}
           >
-            {actionLabel}
+            {action.label}
           </button>
         </div>
       )}

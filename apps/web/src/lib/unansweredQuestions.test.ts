@@ -5,6 +5,7 @@ import {
   MAX_UNANSWERED_QUESTIONS,
   takeLatestUnansweredBatch,
   takeSelectedUnansweredBatch,
+  unansweredAction,
 } from "./unansweredQuestions"
 
 describe("addUnansweredQuestion", () => {
@@ -81,10 +82,70 @@ describe("takeLatestUnansweredBatch", () => {
     })
   })
 
-  it("sends a single question without the numbering instruction", () => {
+  it("prefixes a single question with the numbering instruction", () => {
     expect(takeLatestUnansweredBatch(["Единственный вопрос?"])).toEqual({
-      question: "Единственный вопрос?",
+      question:
+        "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
+        "Единственный вопрос?",
       remaining: [],
+    })
+  })
+})
+
+describe("unansweredAction", () => {
+  it("sends the whole list and labels the action when nothing is selected and the list fits five", () => {
+    expect(
+      unansweredAction(["Первый вопрос?", "Второй вопрос?"], []),
+    ).toEqual({
+      questions: ["Первый вопрос?", "Второй вопрос?"],
+      label: "Ответить все",
+    })
+  })
+
+  it("sends the latest five and labels the action when nothing is selected and the list is longer", () => {
+    expect(
+      unansweredAction(
+        [
+          "Первый вопрос?",
+          "Второй вопрос?",
+          "Третий вопрос?",
+          "Четвёртый вопрос?",
+          "Пятый вопрос?",
+          "Шестой вопрос?",
+          "Седьмой вопрос?",
+        ],
+        [],
+      ),
+    ).toEqual({
+      questions: [
+        "Третий вопрос?",
+        "Четвёртый вопрос?",
+        "Пятый вопрос?",
+        "Шестой вопрос?",
+        "Седьмой вопрос?",
+      ],
+      label: "Ответить на последние 5",
+    })
+  })
+
+  it("sends the selected questions in list order and labels the action with their count", () => {
+    expect(
+      unansweredAction(
+        ["Первый вопрос?", "Второй вопрос?", "Третий вопрос?"],
+        ["Третий вопрос?", "Первый вопрос?"],
+      ),
+    ).toEqual({
+      questions: ["Первый вопрос?", "Третий вопрос?"],
+      label: "Ответить на 2",
+    })
+  })
+
+  it("ignores selected questions that are no longer in the list", () => {
+    expect(
+      unansweredAction(["Первый вопрос?"], ["Пропавший вопрос?"]),
+    ).toEqual({
+      questions: ["Первый вопрос?"],
+      label: "Ответить все",
     })
   })
 })
@@ -110,14 +171,16 @@ describe("takeSelectedUnansweredBatch", () => {
     })
   })
 
-  it("sends a single selected question without the numbering instruction", () => {
+  it("prefixes a single selected question with the numbering instruction", () => {
     expect(
       takeSelectedUnansweredBatch(
         ["Первый вопрос?", "Второй вопрос?"],
         ["Второй вопрос?"],
       ),
     ).toEqual({
-      question: "Второй вопрос?",
+      question:
+        "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
+        "Второй вопрос?",
       remaining: ["Первый вопрос?"],
     })
   })

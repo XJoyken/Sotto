@@ -34,8 +34,8 @@ import {
 import {
   addUnansweredQuestion,
   MAX_QUESTIONS_PER_REQUEST,
-  takeLatestUnansweredBatch,
   takeSelectedUnansweredBatch,
+  unansweredAction,
 } from "@/lib/unansweredQuestions"
 import {
   AUTO_ANSWER_DEDUP_MS,
@@ -232,6 +232,13 @@ type UnansweredAction =
 
 const emptyUnansweredState: UnansweredState = { questions: [], selected: [] }
 
+function retainListedQuestions(
+  selected: string[],
+  questions: string[],
+): string[] {
+  return selected.filter((question) => questions.includes(question))
+}
+
 function unansweredReducer(
   state: UnansweredState,
   action: UnansweredAction,
@@ -244,7 +251,7 @@ function unansweredReducer(
       }
       return {
         questions,
-        selected: state.selected.filter((question) => questions.includes(question)),
+        selected: retainListedQuestions(state.selected, questions),
       }
     }
     case "toggle": {
@@ -267,9 +274,7 @@ function unansweredReducer(
     case "replace":
       return {
         questions: action.questions,
-        selected: state.selected.filter((question) =>
-          action.questions.includes(question),
-        ),
+        selected: retainListedQuestions(state.selected, action.questions),
       }
     case "clear":
       return emptyUnansweredState
@@ -899,6 +904,18 @@ export function App({
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
   }, [client, stopCapture, updatePhase, wakeLock])
 
+  function sendAnswerRequest(questionText: string | null) {
+    setErrorMessage(null)
+    setCopiedAnswerId(null)
+    answerRequestInFlightRef.current = true
+    setAnswerPreparing(true)
+    if (questionText === null) {
+      client.send({ type: "answer.request" })
+    } else {
+      client.send({ type: "answer.request", question: questionText })
+    }
+  }
+
   function requestAnswer() {
     if (
       !isSessionAlive(phaseRef.current) ||
@@ -912,7 +929,14 @@ export function App({
     if (trimmed !== "") {
       questionText = trimmed
     } else {
-      const batch = takeLatestUnansweredBatch(unansweredQuestions)
+      const action = unansweredAction(
+        unansweredQuestions,
+        unanswered.selected,
+      )
+      const batch = takeSelectedUnansweredBatch(
+        unansweredQuestions,
+        action.questions,
+      )
       if (batch !== null) {
         questionText = batch.question
         dispatchUnanswered({ type: "replace", questions: batch.remaining })
@@ -923,15 +947,7 @@ export function App({
         questionText = transcriptTail !== "" ? transcriptTail : null
       }
     }
-    setErrorMessage(null)
-    setCopiedAnswerId(null)
-    answerRequestInFlightRef.current = true
-    setAnswerPreparing(true)
-    if (questionText === null) {
-      client.send({ type: "answer.request" })
-    } else {
-      client.send({ type: "answer.request", question: questionText })
-    }
+    sendAnswerRequest(questionText)
   }
 
   function sendUnansweredQuestions(questionsToSend: readonly string[]) {
@@ -950,11 +966,7 @@ export function App({
       return
     }
     dispatchUnanswered({ type: "replace", questions: batch.remaining })
-    setErrorMessage(null)
-    setCopiedAnswerId(null)
-    answerRequestInFlightRef.current = true
-    setAnswerPreparing(true)
-    client.send({ type: "answer.request", question: batch.question })
+    sendAnswerRequest(batch.question)
   }
 
   function handleToggleAnswer(answerId: string) {

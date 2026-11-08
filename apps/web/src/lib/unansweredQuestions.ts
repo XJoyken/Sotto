@@ -33,16 +33,43 @@ export function addUnansweredQuestion(
   return next.slice(-MAX_UNANSWERED_QUESTIONS)
 }
 
+export type UnansweredAction = {
+  questions: string[]
+  label: string
+}
+
+/**
+ * The questions the list action sends and the label for its button. A
+ * selection wins over the whole list; without one the latest five are sent.
+ */
+export function unansweredAction(
+  unanswered: string[],
+  selected: readonly string[],
+): UnansweredAction {
+  const selectedSet = new Set(selected)
+  const selectedQuestions = unanswered.filter((item) => selectedSet.has(item))
+  if (selectedQuestions.length > 0) {
+    return {
+      questions: selectedQuestions,
+      label: `Ответить на ${selectedQuestions.length}`,
+    }
+  }
+  return {
+    questions: unanswered.slice(-MAX_QUESTIONS_PER_REQUEST),
+    label:
+      unanswered.length > MAX_QUESTIONS_PER_REQUEST
+        ? `Ответить на последние ${MAX_QUESTIONS_PER_REQUEST}`
+        : "Ответить все",
+  }
+}
+
 export type UnansweredBatch = {
   question: string
   remaining: string[]
 }
 
-/** Build one request from questions: a batch is numbered, a single stays plain. */
+/** Build one numbered request from every chosen question. */
 function batchRequest(questions: string[]): string {
-  if (questions.length === 1) {
-    return questions[0]
-  }
   return [UNANSWERED_BATCH_INSTRUCTION, ...questions].join("\n")
 }
 
@@ -53,15 +80,10 @@ function batchRequest(questions: string[]): string {
 export function takeLatestUnansweredBatch(
   unanswered: string[],
 ): UnansweredBatch | null {
-  if (unanswered.length === 0) {
-    return null
-  }
-  const first = Math.max(0, unanswered.length - MAX_QUESTIONS_PER_REQUEST)
-  const questions = unanswered.slice(first)
-  return {
-    question: batchRequest(questions),
-    remaining: unanswered.slice(0, first),
-  }
+  return takeSelectedUnansweredBatch(
+    unanswered,
+    unansweredAction(unanswered, []).questions,
+  )
 }
 
 /**
