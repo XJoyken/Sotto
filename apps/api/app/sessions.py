@@ -76,6 +76,13 @@ class SessionManager:
             session.last_activity_at = self._clock.now()
         return session
 
+    def update_context(self, session_id: str, context: str | None) -> Session | None:
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.context = context
+            session.last_activity_at = self._clock.now()
+        return session
+
     def end(self, session_id: str) -> EndedSession | None:
         session = self._sessions.pop(session_id, None)
         if session is None:

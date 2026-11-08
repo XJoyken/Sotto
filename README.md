@@ -54,7 +54,9 @@ browser talks to a single origin (no CORS or mixed content). The home page reque
 opens `/ws` and creates an in-memory lecture session without touching the microphone, so
 materials and questions are available before recording starts. The session id is kept in
 `localStorage`; after a reload the page resumes the same session, replays the final transcript
-lines, restores the material list, and shows when the session started. “Слушать лекцию” asks for
+lines, restores the material list and lecture context, and shows when the session started.
+Context edits in the ready or paused state are sent to the session immediately, and a changed
+context is flushed before recording resumes. “Слушать лекцию” asks for
 microphone permission and streams 16 kHz mono PCM16 frames, “Остановить” pauses recording while
 keeping the workspace, and “Сбросить сессию” asks for confirmation before starting a new lecture.
 If the saved session has expired, the client silently starts a fresh one.
@@ -350,7 +352,8 @@ below. Every JSON event has a `type` field; both sides validate events against t
   both schemas fails CI.
 
 Client events currently handled: `session.start` (optional `context`, at most 4000 characters),
-`session.stop`, `session.resume` (`sessionId`), `session.reset`, and `answer.request` (optional
+`session.stop`, `session.resume` (`sessionId`), `session.reset`, `session.context` (updated
+lecture `context`, at most 4000 characters), and `answer.request` (optional
 `question`). Server events defined by the contract: `session.started` (with `context` and
 `restored`), `session.paused`, `transcript.partial`, `transcript.final`, `answer.started`,
 `answer.delta`, `answer.done`, `error`, and `session.ended`.
@@ -366,6 +369,9 @@ Session behavior:
   session returns the recoverable `session_not_found` error.
 - `session.reset` ends the current session with `session.ended` and starts a fresh one with
   `session.started`.
+- `session.context` replaces the lecture context of the current session, so context typed before
+  recording or edited while paused reaches the next answer. An update before a session exists
+  returns `invalid_event`.
 - Invalid JSON, unknown event types, a context longer than 4000 characters, and lifecycle events
   before a session exists return an `error` (`invalid_event`) and keep the socket open.
 - Closing the socket pauses the session instead of removing it.
