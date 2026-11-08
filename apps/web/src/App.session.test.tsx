@@ -652,19 +652,22 @@ describe("session UI with a fake SessionClient", () => {
     )
   })
 
-  it("sends the typed question and streams the answer into the card", async () => {
+  it("sends the typed question with the single ask button and streams the answer", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
-    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+    fireEvent.change(screen.getByLabelText("Задать свой вопрос"), {
       target: { value: "  Что такое ML?  " },
     })
-    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
 
     expect(client.sentEvents.at(-1)).toEqual({
       type: "answer.request",
       question: "Что такое ML?",
     })
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
 
     act(() =>
       client.emit({
@@ -685,21 +688,23 @@ describe("session UI with a fake SessionClient", () => {
     expect(answer).toHaveTextContent("Это ответ.")
     expect(answer).toHaveTextContent("Вопрос: Что такое ML?")
     expect(answer.querySelector('[aria-live="polite"]')).not.toBeNull()
-    expect(screen.getByRole("button", { name: "Ответить" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
 
     act(() =>
       client.emit({ type: "answer.done", answerId: "answer-1", text: "Это ответ." }),
     )
 
     expect(answer).toHaveAttribute("data-status", "done")
-    expect(screen.getByRole("button", { name: "Ответить" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
   })
 
-  it("asks about the last final phrase when the input is empty", async () => {
+  it("asks about the last transcript sentences when the input is empty", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
-    fireEvent.click(screen.getByRole("button", { name: "Ответить сейчас" }))
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
 
     expect(client.sentEvents.at(-1)).toEqual({ type: "answer.request" })
 
@@ -713,6 +718,64 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByTestId("answer")).toHaveTextContent(
       "Вопрос: Последняя фраза лекции.",
     )
+  })
+
+  it("shows one clear question card with the auto-answer toggle and the empty-field hint", async () => {
+    await renderSessionApp()
+
+    expect(screen.getByText("Вопрос ассистенту")).toBeInTheDocument()
+    expect(
+      screen.getByRole("checkbox", { name: /Авто-ответ на вопросы/ }),
+    ).toBeChecked()
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+    expect(
+      screen.getByText(/последним предложениям стенограммы/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Ответить" }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Ответить сейчас" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("asks before recording starts while the session is ready", async () => {
+    const { client } = await renderSessionApp()
+
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+
+    expect(client.sentEvents.at(-1)).toEqual({ type: "answer.request" })
+  })
+
+  it("keeps the question field and ask button available in ready, recording, and paused states", async () => {
+    const { client } = await renderSessionApp()
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+
+    await startActiveSession(client)
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
+    act(() =>
+      client.emit({
+        type: "session.paused",
+        sessionId: "session-example-1",
+      }),
+    )
+
+    expect(screen.getByText("пауза записи")).toBeInTheDocument()
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+
+    act(() => client.emit(loadServerFixture("session.ended")))
+
+    expect(screen.getByText("завершена")).toBeInTheDocument()
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled()
   })
 
   it("copies and closes the answer card", async () => {
@@ -752,10 +815,10 @@ describe("session UI with a fake SessionClient", () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
-    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+    fireEvent.change(screen.getByLabelText("Задать свой вопрос"), {
       target: { value: "Почему небо голубое?" },
     })
-    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
     act(() =>
       client.emit({
         type: "answer.started",
@@ -778,6 +841,8 @@ describe("session UI with a fake SessionClient", () => {
       "Не удалось получить ответ.",
     )
     expect(screen.getAllByRole("alert")).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Повторить" }))
 
@@ -785,6 +850,8 @@ describe("session UI with a fake SessionClient", () => {
       type: "answer.request",
       question: "Почему небо голубое?",
     })
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
   })
 
   it("shows no_question as a banner without creating an answer card", async () => {
@@ -1150,10 +1217,10 @@ describe("session UI with a fake SessionClient", () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
-    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+    fireEvent.change(screen.getByLabelText("Задать свой вопрос"), {
       target: { value: "Ручной вопрос" },
     })
-    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
 
     act(() =>
       client.emit({
