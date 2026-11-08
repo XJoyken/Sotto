@@ -229,6 +229,9 @@ Keep the previous commit SHA in the deploy notes. If only Caddy changed, restore
 
 ## 13. PC fallback
 
+The detailed PC fallback spec is
+[`../.scratch/pc-fallback/spec.md`](../.scratch/pc-fallback/spec.md). The short version:
+
 The same hostname can point at a laptop:
 
 1. Install Caddy, Node, `uv` and `cloudflared` locally.

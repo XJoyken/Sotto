@@ -357,3 +357,5 @@ Run these after deployment; record the date, commit, model used and measured lat
 - [ ] `LOG_TRANSCRIPT=false`; journald has no lecture text.
 - [ ] Rotate the Groq and Gemini keys after the pilot setup.
 - [ ] Confirm the VM firewall allows only SSH and the tunnel needs no inbound HTTP ports.
+
+The PC fallback has its own specification: `.scratch/pc-fallback/spec.md`.
