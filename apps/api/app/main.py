@@ -47,7 +47,7 @@ from app.events import (
     client_event_adapter,
 )
 from app.gemini_llm import SLIDES_PROMPT_HEADER
-from app.llm import LLMProvider
+from app.llm import LLMImage, LLMProvider
 from app.logging import configure_logging
 from app.materials import MAX_FILE_BYTES, MaterialError, MaterialFile, MaterialKind
 from app.pipeline import AudioPipeline, VADFactory
@@ -303,6 +303,7 @@ def create_app(
             question: str,
             lecture_context: str,
             transcript_excerpt: str,
+            images: Sequence[LLMImage],
         ) -> None:
             nonlocal answer_task
             try:
@@ -313,6 +314,7 @@ def create_app(
                     question=question,
                     lecture_context=lecture_context,
                     transcript_excerpt=transcript_excerpt,
+                    images=images,
                     session_id=session_id or "",
                 )
             except asyncio.CancelledError:
@@ -588,10 +590,15 @@ def create_app(
                             f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{slides_excerpt}"
                         ).strip()
                     transcript_excerpt = session.transcript.excerpt_last_minutes()
+                    images = tuple(
+                        LLMImage(data=file.data, mime=file.mime)
+                        for file in session.materials.files
+                        if file.kind == "photo"
+                    )
                     answer_id = uuid4().hex
                     logger.info(
                         "answer request session=%s answer=%s provider=%s model=%s "
-                        "question_chars=%d excerpt_chars=%d slide_chars=%d",
+                        "question_chars=%d excerpt_chars=%d slide_chars=%d photos=%d",
                         session_id,
                         answer_id,
                         resolved_llm.provider_name,
@@ -599,6 +606,7 @@ def create_app(
                         len(question),
                         len(transcript_excerpt),
                         len(slides_excerpt),
+                        len(images),
                     )
                     answer_task = asyncio.create_task(
                         run_answer(
@@ -606,6 +614,7 @@ def create_app(
                             question,
                             lecture_context,
                             transcript_excerpt,
+                            images,
                         )
                     )
         except WebSocketDisconnect:
@@ -630,6 +639,7 @@ async def _stream_llm_answer(
     lecture_context: str,
     transcript_excerpt: str,
     session_id: str,
+    images: Sequence[LLMImage] = (),
 ) -> None:
     await sink.send(
         AnswerStartedEvent(
@@ -646,6 +656,7 @@ async def _stream_llm_answer(
         question=question,
         lecture_context=lecture_context,
         transcript_excerpt=transcript_excerpt,
+        images=images,
     )
     try:
         async for delta in stream:

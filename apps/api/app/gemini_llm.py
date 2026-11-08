@@ -1,12 +1,12 @@
 """Gemini answer adapter built on the official google-genai SDK."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from google import genai
 from google.genai import errors, types
 
-from app.llm import LLMError, LLMRateLimited, LLMUnavailable
+from app.llm import LLMError, LLMImage, LLMRateLimited, LLMUnavailable
 
 MAX_LECTURE_CONTEXT_CHARS = 4000
 DEFAULT_MODEL = "gemini-3.8-flash"
@@ -41,6 +41,24 @@ def build_prompt(question: str, lecture_context: str, transcript_excerpt: str) -
         "Вопрос студента:\n"
         f"{question.strip()}"
     )
+
+
+def build_contents(
+    question: str,
+    lecture_context: str,
+    transcript_excerpt: str,
+    images: Sequence[LLMImage] = (),
+) -> str | list[str | types.Part]:
+    prompt = build_prompt(question, lecture_context, transcript_excerpt)
+    if not images:
+        return prompt
+    return [
+        prompt,
+        *(
+            types.Part.from_bytes(data=image.data, mime_type=image.mime)
+            for image in images
+        ),
+    ]
 
 
 class GeminiLLM:
@@ -78,19 +96,23 @@ class GeminiLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]:
-        return self._stream(question, lecture_context, transcript_excerpt)
+        return self._stream(question, lecture_context, transcript_excerpt, images)
 
     async def _stream(
         self,
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage],
     ) -> AsyncIterator[str]:
         try:
             stream = await self._client.aio.models.generate_content_stream(
                 model=self.model,
-                contents=build_prompt(question, lecture_context, transcript_excerpt),
+                contents=build_contents(
+                    question, lecture_context, transcript_excerpt, images
+                ),
                 config=self._generate_config(),
             )
             async for chunk in stream:
