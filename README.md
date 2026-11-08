@@ -109,6 +109,9 @@ gitignored; only `.env.example` is committed.
 | `GEMINI_API_KEY` | — | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model used for answers. |
 | `GEMINI_TIMEOUT_SECONDS` | `60` | Timeout for one Gemini request. |
+| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed for CORS and `/ws`. |
+| `LOG_LEVEL` | `INFO` | Root log level (`DEBUG`, `INFO`, `WARNING`, …). |
+| `LOG_TRANSCRIPT` | `false` | Also log ASR transcript text; keep off in normal runs. |
 
 ## Real Groq ASR (optional)
 
@@ -176,7 +179,14 @@ npm run smoke:llm -- --question "Что такое машинное обучен
 ```
 
 The command streams the answer to stdout and prints time to first token, total time and character
-count. The log settings in `.env.example` will be wired up in a later ticket.
+count.
+
+## Logging
+
+API logs are JSON lines on stdout and include a timestamp, level, logger and message. `LOG_LEVEL`
+sets the level. ASR chunk logs include the session ID, chunk number, provider, model, audio
+duration, latency and character count. Answer logs include time to first token, total time and
+character count. Transcript text is not logged unless `LOG_TRANSCRIPT=true` is set explicitly.
 
 ## Running on Android via Cloudflare Tunnel
 
@@ -194,9 +204,11 @@ npm run dev
 cloudflared tunnel --url http://localhost:5173
 ```
 
-Open the printed `https://…trycloudflare.com` URL in Android Chrome. The browser talks to Vite
-only; Vite proxies both `/api` and `/ws` to the local API, so the tunnel does not need a second
-port. The free quick-tunnel URL is temporary and changes on every restart.
+Open the printed `https://…trycloudflare.com` URL in Android Chrome. Add that exact origin to
+`ALLOWED_ORIGINS` in `.env` (comma-separated alongside the localhost entries) and restart
+`npm run dev`; otherwise the WebSocket rejects the browser origin. The browser talks to Vite only;
+Vite proxies both `/api` and `/ws` to the local API, so the tunnel does not need a second port.
+The free quick-tunnel URL is temporary and changes on every restart.
 
 For real transcription and answers, put `ASR_PROVIDER=groq`, `GROQ_API_KEY`,
 `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env` before starting `npm run dev`. Keep the
@@ -210,9 +222,9 @@ laptop awake for the duration of the lecture.
   a warning is shown and the session continues; on HTTPS the lock is normally granted.
 - The lock is requested again when the tab becomes visible. Keep the tab active and the screen on:
   Android Chrome can suspend microphone capture when the tab is hidden or the phone is locked.
-- If the tab becomes hidden or the phone is locked during a session, the app stops the microphone,
-  asks the server to finalize the session, and explains what happened. There is no background
-  recording.
+- If the tab becomes hidden or the phone is locked during a session, the app stops the microphone
+  and explains what happened. The session stays open so the final transcript is not lost; press
+  “Остановить” when you return and start a fresh session. There is no background recording.
 - A lost WebSocket shows “Соединение потеряно” and a “Начать заново” button. Reconnection is
   deliberately manual; there is no silent reconnect or session recovery.
 - A session is limited to 4 hours. The server sends `session_limit` and `session.ended` when the

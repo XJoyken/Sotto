@@ -9,6 +9,7 @@ from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
 from app import __version__
@@ -32,6 +33,7 @@ from app.events import (
     client_event_adapter,
 )
 from app.llm import LLMProvider
+from app.logging import configure_logging
 from app.pipeline import AudioPipeline, VADFactory
 from app.sessions import Clock, SessionLimits, SessionManager, SystemClock
 from app.transcript import SessionTranscript
@@ -70,6 +72,8 @@ def create_app(
     audio_config: AudioConfig | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else Settings()
+    configure_logging(resolved_settings.log_level)
+    allowed_origins = resolved_settings.allowed_origins_list
     resolved_clock = clock if clock is not None else SystemClock()
     resolved_vad_factory: VADFactory = vad_factory if vad_factory is not None else SileroVAD
     resolved_asr = (
@@ -99,6 +103,12 @@ def create_app(
             await resolved_llm.aclose()
 
     app = FastAPI(title="Sotto API", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.session_manager = session_manager
     app.state.clock = resolved_clock
     app.state.settings = resolved_settings
@@ -113,6 +123,10 @@ def create_app(
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
+        origin = websocket.headers.get("origin")
+        if origin is not None and origin not in allowed_origins:
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         sink = EventSink(websocket)
         session_id: str | None = None
@@ -267,6 +281,7 @@ def create_app(
                         asr=resolved_asr,
                         context=event.context,
                         transcript=transcript,
+                        log_transcript=resolved_settings.log_transcript,
                         send_event=sink.send,
                     )
                     pipeline.start()

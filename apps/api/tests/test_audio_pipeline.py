@@ -18,6 +18,7 @@ from starlette.testclient import WebSocketTestSession
 
 from app.asr import ASRRateLimited, ASRUnavailable, FakeASR
 from app.audio import AudioConfig, FakeVAD
+from app.config import Settings
 from app.events import (
     AnswerDeltaEvent,
     AnswerDoneEvent,
@@ -110,8 +111,10 @@ def audio_session(
     config: AudioConfig = TEST_AUDIO_CONFIG,
     context: str | None = None,
     vad: FakeVAD | None = None,
+    settings: Settings | None = None,
 ) -> Iterator[tuple[TestClient, WebSocketTestSession, str]]:
     app = create_app(
+        settings=settings,
         clock=FakeClock(),
         sweeper_interval_seconds=None,
         vad_factory=(lambda: vad) if vad is not None else (lambda: FakeVAD(threshold=1000.0)),
@@ -622,3 +625,52 @@ def test_answer_logs_timings_and_characters_but_not_text(
     assert "provider=fake" in line
     assert "model=fake-llm" in line
     assert "Секретный" not in line
+
+
+def test_final_end_ms_is_not_before_the_last_partial_end() -> None:
+    config = AudioConfig(
+        vad_window_ms=32,
+        pre_roll_ms=0,
+        hangover_ms=32,
+        min_speech_ms=64,
+        segment_pause_ms=512,
+        chunk_ms=100,
+        overlap_ms=20,
+    )
+    with audio_session(asr=FakeASR(), config=config) as (_, socket, _):
+        send_audio(socket, pcm16_tone(250))
+        send_audio(socket, pcm16_silence(700))
+        events = receive_until_final(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    final = events[-1]
+    assert isinstance(final, TranscriptFinalEvent)
+    partial_ends = [
+        event.end_ms
+        for event in events
+        if isinstance(event, TranscriptPartialEvent) and event.segment_id == final.segment_id
+    ]
+    assert partial_ends
+    assert final.end_ms >= max(partial_ends)
+
+
+def test_log_transcript_flag_logs_asr_text_only_when_enabled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    asr = FakeASR(text="Текст для отладки.")
+    with (
+        caplog.at_level(logging.INFO, logger="app.pipeline"),
+        audio_session(asr=asr, settings=Settings(log_transcript=True)) as (_, socket, _),
+    ):
+        socket.send_bytes(pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    transcript_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.pipeline" and record.getMessage().startswith("asr transcript")
+    ]
+    assert transcript_logs
+    assert "Текст для отладки." in transcript_logs[0]

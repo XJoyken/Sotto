@@ -59,7 +59,7 @@ async function renderSessionApp(): Promise<RenderedSession> {
 
 async function clickStart(): Promise<void> {
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+    fireEvent.click(screen.getByRole("button", { name: "Слушать лекцию" }))
   })
 }
 
@@ -79,11 +79,12 @@ describe("session UI with a fake SessionClient", () => {
     })
     capture.manualStart = true
 
-    fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+    fireEvent.click(screen.getByRole("button", { name: "Слушать лекцию" }))
 
     expect(capture.startCalls).toBe(1)
     expect(client.connectCalls).toBe(0)
     expect(screen.getByText("запускается…")).toBeInTheDocument()
+    expect(screen.getByText("запрашивается…")).toBeInTheDocument()
 
     await act(async () => capture.resolve())
 
@@ -100,6 +101,8 @@ describe("session UI with a fake SessionClient", () => {
 
     expect(screen.getByText("активна")).toBeInTheDocument()
     expect(screen.getByText("подключено")).toBeInTheDocument()
+    expect(screen.getByText("включён")).toBeInTheDocument()
+    expect(screen.getByText("идёт распознавание")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Остановить" })).toBeEnabled()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
@@ -484,6 +487,7 @@ describe("session UI with a fake SessionClient", () => {
     await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThanOrEqual(1))
     const callsBefore = wakeLock.requestCalls
 
+    setVisibility("hidden")
     setVisibility("visible")
 
     await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThan(callsBefore))
@@ -496,11 +500,14 @@ describe("session UI with a fake SessionClient", () => {
     setVisibility("hidden")
 
     expect(capture.stopCalls).toBe(1)
-    expect(client.sentEvents.at(-1)).toEqual({ type: "session.stop" })
+    expect(client.sentEvents.some((event) => event.type === "session.stop")).toBe(false)
+    expect(screen.getByText("активна")).toBeInTheDocument()
+    expect(screen.getByText("выключен")).toBeInTheDocument()
+    expect(screen.getByText("приостановлено")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent(/вкладка стала неактивной/i)
-    expect(screen.getByText("завершается…")).toBeInTheDocument()
 
     setVisibility("visible")
+    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
     act(() => client.emit(loadServerFixture("session.ended")))
     expect(screen.getByText("завершена")).toBeInTheDocument()
   })
@@ -527,6 +534,16 @@ describe("session UI with a fake SessionClient", () => {
   it("stops the session, releases the microphone, and shows the ended status", async () => {
     const { client, capture } = await renderSessionApp()
     await startActiveSession(client)
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Фраза до остановки",
+        startMs: 1_000,
+        endMs: 3_000,
+      }),
+    )
+    expect(screen.getByText("Фраза до остановки")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
 
@@ -537,7 +554,8 @@ describe("session UI with a fake SessionClient", () => {
     act(() => client.emit(loadServerFixture("session.ended")))
 
     expect(screen.getByText("завершена")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Начать сессию" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Слушать лекцию" })).toBeEnabled()
+    expect(screen.queryByText("Фраза до остановки")).not.toBeInTheDocument()
   })
 
   it("limits the context to 4000 characters and shows a counter", async () => {

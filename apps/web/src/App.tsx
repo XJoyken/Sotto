@@ -29,6 +29,8 @@ type HealthState =
 
 type SessionPhase = "idle" | "connecting" | "active" | "stopping" | "ended"
 
+type MicrophoneState = "off" | "requesting" | "on"
+
 type TranscriptEntry = {
   segmentId: string
   text: string
@@ -71,6 +73,12 @@ const phaseLabels: Record<SessionPhase, string> = {
   ended: "завершена",
 }
 
+const microphoneLabels: Record<MicrophoneState, string> = {
+  off: "выключен",
+  requesting: "запрашивается…",
+  on: "включён",
+}
+
 const primaryButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
 
@@ -84,7 +92,7 @@ const wakeLockUnavailableMessage =
   "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии — иначе запись остановится."
 
 const inactiveTabMessage =
-  "Вкладка стала неактивной — запись остановлена. Вернитесь на вкладку и начните новую сессию."
+  "Вкладка стала неактивной — запись остановлена. Вернитесь на вкладку и нажмите «Остановить», затем начните новую сессию."
 
 function formatTimestamp(milliseconds: number): string {
   const totalSeconds = Math.floor(milliseconds / 1000)
@@ -121,6 +129,7 @@ export function App({
   const [wakeLock] = useState<WakeLockManager>(createWakeLock)
   const [connection, setConnection] = useState<ConnectionStatus>(() => client.getStatus())
   const [phase, setPhase] = useState<SessionPhase>("idle")
+  const [microphone, setMicrophone] = useState<MicrophoneState>("off")
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [context, setContext] = useState("")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -150,6 +159,7 @@ export function App({
     }
     captureRunningRef.current = false
     audioCapture.stop()
+    setMicrophone("off")
   }, [audioCapture])
 
   const handleAudioFrame = useCallback(
@@ -280,6 +290,7 @@ export function App({
           setSessionId(null)
           updatePhase("ended")
           setWakeLockWarning(null)
+          setTranscript([])
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -378,10 +389,7 @@ export function App({
       if (document.visibilityState === "hidden") {
         if (phaseRef.current === "active") {
           stopCapture()
-          updatePhase("stopping")
-          client.send({ type: "session.stop" })
           setBrowserNotice(inactiveTabMessage)
-          setWakeLockWarning(null)
         }
         return
       }
@@ -468,13 +476,16 @@ export function App({
     setConnectionLost(false)
     setBrowserNotice(null)
     setWakeLockWarning(null)
+    setMicrophone("requesting")
     updatePhase("connecting")
 
     try {
       await audioCapture.start(handleAudioFrame)
       captureRunningRef.current = true
+      setMicrophone("on")
     } catch {
       captureRunningRef.current = false
+      setMicrophone("off")
       updatePhase("idle")
       setErrorMessage(microphoneError)
       return
@@ -483,6 +494,7 @@ export function App({
     if (phaseRef.current !== "connecting") {
       audioCapture.stop()
       captureRunningRef.current = false
+      setMicrophone("off")
       return
     }
 
@@ -517,6 +529,14 @@ export function App({
     phase === "connecting" || phase === "active" || phase === "stopping"
   const answerStreaming = answer?.status === "streaming"
   const canAsk = phase === "active" && !answerStreaming
+  const recognitionLabel =
+    phase === "active"
+      ? microphone === "on"
+        ? "идёт распознавание"
+        : "приостановлено"
+      : phase === "stopping"
+        ? "завершается"
+        : "нет"
 
   return (
     <main className="safe-page min-h-dvh bg-background">
@@ -561,13 +581,21 @@ export function App({
               </p>
             </div>
 
-            <div className="grid gap-2 text-sm sm:grid-cols-2">
+            <div className="grid gap-2 text-sm sm:grid-cols-3">
               <p>
                 Соединение:{" "}
                 <span className="font-medium">{connectionLabels[connection]}</span>
               </p>
               <p>
                 Сессия: <span className="font-medium">{phaseLabels[phase]}</span>
+              </p>
+              <p>
+                Микрофон:{" "}
+                <span className="font-medium">{microphoneLabels[microphone]}</span>
+              </p>
+              <p className="sm:col-span-3">
+                Распознавание:{" "}
+                <span className="font-medium">{recognitionLabel}</span>
               </p>
             </div>
 
@@ -619,7 +647,7 @@ export function App({
                 disabled={!canStart}
                 className={primaryButtonClass}
               >
-                Начать сессию
+                Слушать лекцию
               </button>
               <button
                 type="button"

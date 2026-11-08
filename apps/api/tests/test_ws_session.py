@@ -3,9 +3,12 @@
 import time
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
+from starlette.websockets import WebSocketDisconnect
 
+from app.config import Settings
 from app.events import (
     ErrorEvent,
     ServerEvent,
@@ -262,3 +265,48 @@ def test_audio_frame_after_four_hours_ends_the_session_without_a_json_event() ->
         assert ended.session_id == started.session_id
         assert ended.duration_ms == 4 * 60 * 60 * 1000
         assert app.state.session_manager.get(started.session_id) is None
+
+
+def test_websocket_rejects_origins_outside_the_allow_list() -> None:
+    app = create_app(
+        settings=Settings(allowed_origins="http://localhost:5173"),
+        clock=FakeClock(),
+        sweeper_interval_seconds=None,
+    )
+
+    with (
+        TestClient(app) as client,
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect("/ws", headers={"origin": "https://evil.example"}),
+    ):
+        pass
+
+
+def test_websocket_accepts_a_configured_origin() -> None:
+    app = create_app(
+        settings=Settings(allowed_origins="http://localhost:5173"),
+        clock=FakeClock(),
+        sweeper_interval_seconds=None,
+    )
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect("/ws", headers={"origin": "http://localhost:5173"}) as socket,
+    ):
+        socket.send_json({"type": "session.start"})
+        started = receive_event(socket)
+
+    assert isinstance(started, SessionStartedEvent)
+
+
+def test_health_allows_the_configured_cors_origin() -> None:
+    app = create_app(
+        settings=Settings(allowed_origins="http://localhost:5173"),
+        clock=FakeClock(),
+        sweeper_interval_seconds=None,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/health", headers={"origin": "http://localhost:5173"})
+
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"

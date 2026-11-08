@@ -90,6 +90,7 @@ class AudioPipeline:
         asr: ASRProvider,
         context: str | None,
         transcript: SessionTranscript,
+        log_transcript: bool = False,
         send_event: SendEvent,
     ) -> None:
         self._session_id = session_id
@@ -99,6 +100,7 @@ class AudioPipeline:
         self._asr = asr
         self._prompt = context[:ASR_PROMPT_MAX_CHARS] if context else None
         self._transcript = transcript
+        self._log_transcript = log_transcript
         self._send_event = send_event
 
         self._frames: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -128,6 +130,7 @@ class AudioPipeline:
         self._speech_samples = 0
         self._silence_samples = 0
         self._last_speech_end_sample = 0
+        self._last_chunk_end_sample = 0
         self._chunks_emitted = 0
         self._chunk_index = 0
 
@@ -229,6 +232,7 @@ class AudioPipeline:
             chunk_audio = bytes(self._pending[: self._chunk_samples * 2])
             start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
             end_sample = self._pending_start_sample + self._chunk_samples
+            self._last_chunk_end_sample = max(self._last_chunk_end_sample, end_sample)
             self._enqueue_item(
                 SpeechChunk(
                     segment_id=self._segment_id,
@@ -266,6 +270,7 @@ class AudioPipeline:
             if should_flush:
                 start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
                 end_sample = self._pending_start_sample + len(self._pending) // 2
+                self._last_chunk_end_sample = max(self._last_chunk_end_sample, end_sample)
                 self._enqueue_item(
                     SpeechChunk(
                         segment_id=self._segment_id,
@@ -277,11 +282,15 @@ class AudioPipeline:
                         end_ms=end_sample * 1000 // self._config.sample_rate,
                     )
                 )
+            final_end_sample = max(
+                self._last_speech_end_sample,
+                self._last_chunk_end_sample,
+            )
             self._enqueue_item(
                 SegmentFinalize(
                     segment_id=self._segment_id,
                     start_ms=self._segment_start_sample * 1000 // self._config.sample_rate,
-                    end_ms=self._last_speech_end_sample * 1000 // self._config.sample_rate,
+                    end_ms=final_end_sample * 1000 // self._config.sample_rate,
                 )
             )
 
@@ -291,6 +300,7 @@ class AudioPipeline:
         self._speech_samples = 0
         self._silence_samples = 0
         self._last_speech_end_sample = 0
+        self._last_chunk_end_sample = 0
         self._chunks_emitted = 0
         self._pre_roll.clear()
 
@@ -438,6 +448,14 @@ class AudioPipeline:
             )
             if not text:
                 continue
+            if self._log_transcript:
+                logger.info(
+                    "asr transcript session=%s chunk=%d segment=%s text=%s",
+                    self._session_id,
+                    self._chunk_index,
+                    chunk.segment_id,
+                    text,
+                )
 
             previous = segment_texts.get(chunk.segment_id, "")
             merged = merge_overlapping_text(previous, text)

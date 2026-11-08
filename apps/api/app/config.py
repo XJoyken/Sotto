@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: float = 60.0
 
+    allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    log_level: str = "INFO"
+    log_transcript: bool = False
+
+    @property
+    def allowed_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+
 
 def build_asr_provider(settings: Settings) -> ASRProvider:
     """Resolve the configured ASR provider, failing early on missing credentials."""
