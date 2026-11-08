@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { App } from "./App"
+import { GENERAL_ANSWER_MARKER } from "./lib/answerMarkers"
 import { FakeAudioCapture } from "./test/fakeAudioCapture"
 import { FakeSessionClient } from "./test/fakeSessionClient"
 import { FakeWakeLock } from "./test/fakeWakeLock"
@@ -529,6 +530,111 @@ describe("session UI with a fake SessionClient", () => {
     act(() => client.emit(loadServerFixture("session.started")))
     expect(await screen.findByText("активна")).toBeInTheDocument()
     expect(screen.queryByText("Соединение потеряно.")).not.toBeInTheDocument()
+  })
+
+  it("marks a general answer with a badge and hides the marker", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-general",
+        question: "Что такое ML?",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "answer.delta",
+        answerId: "answer-general",
+        text: "НЕТ ДАННЫХ ",
+      }),
+    )
+
+    expect(screen.queryByText(/НЕТ ДАННЫХ/)).not.toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "answer.delta",
+        answerId: "answer-general",
+        text: "ЛЕКЦИИ: Это общий ответ.",
+      }),
+    )
+
+    const answer = screen.getByTestId("answer")
+    expect(answer).toHaveAttribute("data-general", "true")
+    expect(screen.getByTestId("general-answer-badge")).toHaveTextContent("Общий ответ")
+    expect(answer).not.toHaveTextContent(GENERAL_ANSWER_MARKER)
+    expect(answer).toHaveTextContent("Это общий ответ.")
+  })
+
+  it("copies a general answer without the marker", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-copy-general",
+        question: "Вопрос",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "answer.done",
+        answerId: "answer-copy-general",
+        text: `${GENERAL_ANSWER_MARKER} Чистый ответ.`,
+      }),
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Копировать" }))
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Чистый ответ."))
+  })
+
+  it("keeps the transcript in a fixed-size scroller and returns to the bottom", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const transcript = screen.getByTestId("transcript")
+    expect(transcript.className).toContain("h-[40dvh]")
+    Object.defineProperty(transcript, "scrollHeight", {
+      configurable: true,
+      value: 1000,
+    })
+    Object.defineProperty(transcript, "clientHeight", {
+      configurable: true,
+      value: 200,
+    })
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Первая фраза",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    expect(transcript.scrollTop).toBe(1000)
+
+    transcript.scrollTop = 700
+    fireEvent.scroll(transcript)
+
+    const down = await screen.findByRole("button", {
+      name: "Прокрутить стенограмму вниз",
+    })
+    fireEvent.click(down)
+
+    expect(transcript.scrollTop).toBe(1000)
+    expect(
+      screen.queryByRole("button", { name: "Прокрутить стенограмму вниз" }),
+    ).not.toBeInTheDocument()
   })
 
   it("stops the session, releases the microphone, and shows the ended status", async () => {

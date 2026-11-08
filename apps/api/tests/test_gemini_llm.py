@@ -121,6 +121,7 @@ def test_system_instruction_requires_brief_answers_and_no_invented_slides() -> N
     assert "3–6" in SYSTEM_INSTRUCTION
     assert "языке вопроса" in SYSTEM_INSTRUCTION
     assert "слайды" in SYSTEM_INSTRUCTION
+    assert "НЕТ ДАННЫХ ЛЕКЦИИ:" in SYSTEM_INSTRUCTION
 
 
 def test_rate_limit_error_is_wrapped_in_rate_limited() -> None:

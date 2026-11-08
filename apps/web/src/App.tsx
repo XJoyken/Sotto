@@ -9,6 +9,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
+import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
 import {
   WebSocketSessionClient,
@@ -141,11 +142,12 @@ export function App({
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
+  const [transcriptAtBottom, setTranscriptAtBottom] = useState(true)
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
   const captureRunningRef = useRef(false)
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null)
+  const transcriptRef = useRef<HTMLDivElement | null>(null)
   const answerEndRef = useRef<HTMLDivElement | null>(null)
 
   const updatePhase = useCallback((next: SessionPhase) => {
@@ -354,8 +356,11 @@ export function App({
   }, [client, sendStart, stopCapture, updatePhase])
 
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
-  }, [transcript])
+    const container = transcriptRef.current
+    if (container !== null && transcriptAtBottom) {
+      container.scrollTop = container.scrollHeight
+    }
+  }, [transcript, transcriptAtBottom])
 
   useEffect(() => {
     answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
@@ -441,15 +446,37 @@ export function App({
   }
 
   async function handleCopyAnswer() {
-    if (answer === null || answer.text === "") {
+    if (answer === null) {
+      return
+    }
+    const presented = presentAnswer(answer.text)
+    if (presented.text === "") {
       return
     }
     try {
-      await navigator.clipboard.writeText(answer.text)
+      await navigator.clipboard.writeText(presented.text)
       setCopied(true)
     } catch {
       setErrorMessage("Не удалось скопировать ответ. Скопируйте текст вручную.")
     }
+  }
+
+  function handleTranscriptScroll() {
+    const container = transcriptRef.current
+    if (container === null) {
+      return
+    }
+    const distanceToBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight
+    setTranscriptAtBottom(distanceToBottom <= 24)
+  }
+
+  function scrollTranscriptToBottom() {
+    const container = transcriptRef.current
+    if (container !== null) {
+      container.scrollTop = container.scrollHeight
+    }
+    setTranscriptAtBottom(true)
   }
 
   function handleRestart() {
@@ -525,6 +552,7 @@ export function App({
   }
 
   const canStart = phase === "idle" || phase === "ended"
+  const presentedAnswer = answer === null ? null : presentAnswer(answer.text)
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
   const answerStreaming = answer?.status === "streaming"
@@ -686,42 +714,56 @@ export function App({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div
-              data-testid="transcript"
-              aria-live="polite"
-              className="max-h-80 space-y-3 overflow-y-auto"
-            >
-              {transcript.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  Пока тишина. Начните сессию и говорите.
-                </p>
-              ) : (
-                transcript.map((entry) => (
-                  <div
-                    key={entry.segmentId}
-                    data-testid={`transcript-entry-${entry.segmentId}`}
-                    data-status={entry.status}
-                    className="space-y-1"
-                  >
-                    <p className="text-xs font-medium tabular-nums text-muted-foreground">
-                      {formatTimestamp(entry.startMs)}
-                      {entry.status === "partial" && (
-                        <span className="ml-2 font-normal italic">распознаётся…</span>
-                      )}
-                    </p>
-                    <p
-                      className={
-                        entry.status === "final"
-                          ? "break-words text-sm text-foreground"
-                          : "break-words text-sm italic text-muted-foreground"
-                      }
+            <div className="relative">
+              <div
+                ref={transcriptRef}
+                onScroll={handleTranscriptScroll}
+                data-testid="transcript"
+                aria-live="polite"
+                className="h-[40dvh] min-h-64 max-h-[32rem] space-y-3 overflow-y-auto pr-2"
+              >
+                {transcript.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    Пока тишина. Начните сессию и говорите.
+                  </p>
+                ) : (
+                  transcript.map((entry) => (
+                    <div
+                      key={entry.segmentId}
+                      data-testid={`transcript-entry-${entry.segmentId}`}
+                      data-status={entry.status}
+                      className="space-y-1"
                     >
-                      {entry.text}
-                    </p>
-                  </div>
-                ))
+                      <p className="text-xs font-medium tabular-nums text-muted-foreground">
+                        {formatTimestamp(entry.startMs)}
+                        {entry.status === "partial" && (
+                          <span className="ml-2 font-normal italic">распознаётся…</span>
+                        )}
+                      </p>
+                      <p
+                        className={
+                          entry.status === "final"
+                            ? "break-words text-sm text-foreground"
+                            : "break-words text-sm italic text-muted-foreground"
+                        }
+                      >
+                        {entry.text}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {!transcriptAtBottom && (
+                <button
+                  type="button"
+                  onClick={scrollTranscriptToBottom}
+                  aria-label="Прокрутить стенограмму вниз"
+                  className="absolute bottom-2 right-3 rounded-full border bg-background px-3 py-1 text-xs font-medium shadow-sm hover:bg-muted"
+                >
+                  Вниз
+                </button>
               )}
-              <div ref={transcriptEndRef} />
             </div>
           </CardContent>
         </Card>
@@ -770,12 +812,20 @@ export function App({
               <div
                 data-testid="answer"
                 data-status={answer.status}
+                data-general={presentedAnswer?.isGeneral ?? false}
                 className="space-y-3 rounded-lg border bg-muted/30 px-4 py-3"
               >
-                <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
+                  {presentedAnswer?.isGeneral === true && (
+                    <Badge variant="secondary" data-testid="general-answer-badge">
+                      Общий ответ
+                    </Badge>
+                  )}
+                </div>
                 <div aria-live="polite" className="space-y-1">
                   <p className="whitespace-pre-wrap break-words text-sm text-foreground">
-                    {answer.text}
+                    {presentedAnswer?.text ?? ""}
                     {answer.status === "streaming" && (
                       <span aria-hidden="true" className="ml-0.5 animate-pulse">
                         ▍
@@ -798,7 +848,7 @@ export function App({
                   <button
                     type="button"
                     onClick={() => void handleCopyAnswer()}
-                    disabled={answer.text === ""}
+                    disabled={(presentedAnswer?.text ?? "") === ""}
                     className={secondaryButtonClass}
                   >
                     {copied ? "Скопировано" : "Копировать"}
