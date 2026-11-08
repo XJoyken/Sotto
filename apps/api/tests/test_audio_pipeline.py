@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 
-from app.asr import FakeASR
+from app.asr import ASRRateLimited, ASRUnavailable, FakeASR
 from app.audio import AudioConfig, FakeVAD
 from app.events import (
     ErrorEvent,
@@ -419,3 +419,60 @@ def test_transcript_timestamps_start_at_the_first_frame_and_never_go_backwards()
     starts = [event.start_ms for event in timed]
     assert starts == sorted(starts)
     assert all(0 <= event.start_ms <= event.end_ms for event in timed)
+
+
+def test_rate_limited_asr_is_recoverable_and_the_session_continues() -> None:
+    asr = FakeASR(error=ASRRateLimited("quota exceeded"))
+    with audio_session(asr=asr) as (_, socket, _):
+        socket.send_bytes(pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    errors = [event for event in events if isinstance(event, ErrorEvent)]
+    assert errors
+    assert errors[0].code == "rate_limited"
+    assert errors[0].recoverable is True
+    assert isinstance(events[-1], SessionEndedEvent)
+
+
+def test_unavailable_asr_is_reported_as_asr_failed() -> None:
+    asr = FakeASR(error=ASRUnavailable("provider down"))
+    with audio_session(asr=asr) as (_, socket, _):
+        socket.send_bytes(pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    errors = [event for event in events if isinstance(event, ErrorEvent)]
+    assert errors
+    assert errors[0].code == "asr_failed"
+    assert errors[0].recoverable is True
+    assert isinstance(events[-1], SessionEndedEvent)
+
+
+def test_asr_chunk_logs_metadata_but_not_transcript_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    asr = FakeASR(text="Секретная фраза лекции.")
+    with (
+        caplog.at_level(logging.INFO, logger="app.pipeline"),
+        audio_session(asr=asr) as (_, socket, session_id),
+    ):
+        socket.send_bytes(pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    chunk_logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.pipeline" and record.getMessage().startswith("asr chunk")
+    ]
+    assert chunk_logs
+    line = chunk_logs[0]
+    assert f"session={session_id}" in line
+    assert "chunk=1" in line
+    assert "provider=fake" in line
+    assert "model=fake" in line
+    assert "audio_s=" in line
+    assert "latency_ms=" in line
+    assert "chars=" in line
+    assert "Секретная фраза" not in line

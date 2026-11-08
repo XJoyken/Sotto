@@ -3,8 +3,9 @@
 Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answers
 questions from the lecture context. This repository currently contains the walking-skeleton
 foundation, the typed WebSocket session contract, and the audio-to-transcript pipeline: a web
-app, an API, shared JSON fixtures, shared root commands, and CI. ASR is still a deterministic
-fake; real Groq ASR and LLM answers arrive in later tickets.
+app, an API, shared JSON fixtures, shared root commands, and CI. ASR uses a deterministic fake
+by default and can be switched to the real Groq Whisper adapter; LLM answers arrive in a later
+ticket.
 
 ## Prerequisites
 
@@ -52,10 +53,11 @@ browser talks to a single origin (no CORS or mixed content). The home page reque
 `/api/health` and shows the API status and version returned by the real endpoint. The session
 card asks for microphone permission, opens `/ws`, starts an in-memory lecture session, sends the
 optional lecture context, and streams 16 kHz mono PCM16 frames while the session is active.
-Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the fake ASR provider
-returns `transcript.partial` events that appear in the transcript card. A pause of 1.2 s or more
-finalizes the phrase into `transcript.final`; repeated words at chunk boundaries are removed.
-Stopping either process stops both (`concurrently --kill-others`).
+Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the ASR provider
+returns `transcript.partial` events that appear in the transcript card. The default ASR provider
+is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
+of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
+are removed. Stopping either process stops both (`concurrently --kill-others`).
 
 ## Root commands
 
@@ -65,6 +67,7 @@ Stopping either process stops both (`concurrently --kill-others`).
 | `npm run lint` | ESLint for the web app, Ruff for the API. |
 | `npm run typecheck` | `tsc --noEmit` for the web app, mypy for the API. |
 | `npm run test` | Vitest for the web app, pytest for the API. |
+| `npm run smoke:asr` | Sends a local WAV file to the real Groq ASR and prints the text and latency. |
 | `npm run build` | Production build of the web app (`apps/web/dist`). |
 
 Backend checks can also be run directly from `apps/api`:
@@ -94,9 +97,46 @@ gitignored; only `.env.example` is committed.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `VITE_API_PROXY_TARGET` | `http://localhost:8000` | Target of the Vite dev-server proxy for `/api` and `/ws`. |
+| `ASR_PROVIDER` | `fake` | `fake` for offline tests, `groq` for real Whisper transcription. |
+| `GROQ_API_KEY` | — | Required when `ASR_PROVIDER=groq`; the API fails at startup without it. |
+| `GROQ_MODEL` | `whisper-large-v3-turbo` | Groq transcription model. |
+| `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible Groq API base URL. |
+| `GROQ_TIMEOUT_SECONDS` | `60` | Timeout for one transcription request. |
 
-The provider variables listed as comments in `.env.example` (`GROQ_API_KEY`,
-`GEMINI_API_KEY`, provider selection, log settings) will be wired up in later tickets.
+## Real Groq ASR (optional)
+
+The fake provider is the default so tests and CI need no credentials. To transcribe with Groq,
+put the key in the repository `.env` (never commit it):
+
+```bash
+ASR_PROVIDER=groq
+GROQ_API_KEY=your-key
+```
+
+or export it for one run:
+
+```bash
+ASR_PROVIDER=groq GROQ_API_KEY=your-key npm run dev
+```
+
+Selecting `ASR_PROVIDER=groq` without `GROQ_API_KEY` stops the API at startup with a message
+that names the missing variable. Rate limits, timeouts and 5xx responses are reported as
+recoverable `rate_limited` or `asr_failed` errors; the session keeps accepting audio and later
+chunks are still transcribed.
+
+To check the adapter without the browser, use the CLI smoke command with a mono 16-bit PCM WAV:
+
+```bash
+npm run smoke:asr -- apps/api/tests/fixtures/speech.wav
+npm run smoke:asr -- lecture.wav --prompt "машинное обучение" --language ru
+```
+
+The command prints the recognized text, detected language, audio duration and response time.
+Per-chunk logs include the session ID, chunk number, provider, model, audio duration, Groq
+latency and character count. Transcript text is not logged.
+
+The provider variables listed as comments in `.env.example` for Gemini and log settings will be
+wired up in later tickets.
 
 ## Repository structure
 
@@ -106,10 +146,16 @@ The provider variables listed as comments in `.env.example` (`GROQ_API_KEY`,
 │   ├── api/                  FastAPI application (Python 3.13, uv)
 │   │   ├── app/
 │   │   │   ├── __init__.py   Package version
+│   │   │   ├── asr.py        ASR protocol, errors and deterministic fake
+│   │   │   ├── audio.py      AudioConfig, Silero VAD and fake VAD
+│   │   │   ├── config.py     Environment settings and provider selection
 │   │   │   ├── events.py     Pydantic event contract
+│   │   │   ├── groq_asr.py   Real Groq Whisper adapter
+│   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
 │   │   │   └── main.py       App factory, /api/health, /ws endpoint
-│   │   ├── tests/            pytest suite (health, contract, WebSocket lifecycle)
+│   │   ├── scripts/          Groq ASR smoke command
+│   │   ├── tests/            pytest suite (health, contract, WebSocket, audio, ASR)
 │   │   ├── pyproject.toml    Dependencies, Ruff, mypy, pytest config
 │   │   └── .python-version   Pins Python 3.13 for uv
 │   └── web/                  Vite + React + TypeScript app

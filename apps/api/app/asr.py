@@ -1,9 +1,21 @@
-"""ASR provider seam and the deterministic fake used until the Groq adapter lands."""
+"""ASR provider seam and the deterministic fake used in tests."""
 
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
+
+
+class ASRError(Exception):
+    """Base class for ASR failures that should not end the lecture session."""
+
+
+class ASRRateLimited(ASRError):
+    """The provider rejected the request because of a quota or rate limit."""
+
+
+class ASRUnavailable(ASRError):
+    """The provider timed out or returned a server-side error."""
 
 
 @dataclass(frozen=True)
@@ -22,6 +34,9 @@ class ASRCall:
 
 
 class ASRProvider(Protocol):
+    provider_name: str
+    model: str
+
     async def transcribe(
         self,
         audio: bytes,
@@ -30,9 +45,14 @@ class ASRProvider(Protocol):
         prompt: str | None,
     ) -> ASRResult: ...
 
+    async def aclose(self) -> None: ...
+
 
 class FakeASR:
     """Deterministic, offline ASR with configurable text, delay and failure."""
+
+    provider_name = "fake"
+    model = "fake"
 
     def __init__(
         self,
@@ -48,6 +68,9 @@ class FakeASR:
         self._error = error
         self.calls: list[ASRCall] = []
         self.prompts: list[str | None] = []
+
+    async def aclose(self) -> None:
+        return None
 
     async def transcribe(
         self,

@@ -9,8 +9,9 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
 from app import __version__
-from app.asr import ASRProvider, FakeASR
+from app.asr import ASRProvider
 from app.audio import AudioConfig, SileroVAD
+from app.config import Settings, build_asr_provider
 from app.events import (
     MAX_CONTEXT_CHARS,
     AnswerRequestEvent,
@@ -49,6 +50,7 @@ class EventSink:
 
 def create_app(
     *,
+    settings: Settings | None = None,
     clock: Clock | None = None,
     limits: SessionLimits | None = None,
     sweeper_interval_seconds: float | None = 60.0,
@@ -56,9 +58,12 @@ def create_app(
     asr_provider: ASRProvider | None = None,
     audio_config: AudioConfig | None = None,
 ) -> FastAPI:
+    resolved_settings = settings if settings is not None else Settings()
     resolved_clock = clock if clock is not None else SystemClock()
     resolved_vad_factory: VADFactory = vad_factory if vad_factory is not None else SileroVAD
-    resolved_asr = asr_provider if asr_provider is not None else FakeASR()
+    resolved_asr = (
+        asr_provider if asr_provider is not None else build_asr_provider(resolved_settings)
+    )
     resolved_audio_config = audio_config if audio_config is not None else AudioConfig()
     session_manager = SessionManager(clock=resolved_clock, limits=limits)
 
@@ -76,10 +81,12 @@ def create_app(
                 sweeper.cancel()
                 with suppress(asyncio.CancelledError):
                     await sweeper
+            await resolved_asr.aclose()
 
     app = FastAPI(title="Sotto API", version=__version__, lifespan=lifespan)
     app.state.session_manager = session_manager
     app.state.clock = resolved_clock
+    app.state.settings = resolved_settings
     app.state.audio_config = resolved_audio_config
     app.state.asr_provider = resolved_asr
     app.state.vad_factory = resolved_vad_factory
@@ -184,6 +191,7 @@ def create_app(
                         )
                     )
                     pipeline = AudioPipeline(
+                        session_id=session.session_id,
                         config=resolved_audio_config,
                         vad_factory=resolved_vad_factory,
                         asr=resolved_asr,
