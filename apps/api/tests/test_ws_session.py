@@ -195,7 +195,7 @@ def test_disconnect_keeps_the_session_and_resume_returns_its_transcript() -> Non
                 )
             )
             upload = client.post(
-                "/api/slides",
+                "/api/materials",
                 headers={
                     "X-Session-Id": started.session_id,
                     "X-Filename": quote("конспект.txt"),
@@ -205,9 +205,7 @@ def test_disconnect_keeps_the_session_and_resume_returns_its_transcript() -> Non
             assert upload.status_code == 200
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.resume", "sessionId": started.session_id}
-            )
+            socket.send_json({"type": "session.resume", "sessionId": started.session_id})
             resumed = receive_event(socket)
 
             assert isinstance(resumed, SessionStartedEvent)
@@ -225,13 +223,11 @@ def test_disconnect_keeps_the_session_and_resume_returns_its_transcript() -> Non
             answer_events = receive_until_answer_done(socket)
 
             listed = client.get(
-                "/api/slides",
+                "/api/materials",
                 headers={"X-Session-Id": started.session_id},
             )
             assert listed.status_code == 200
-            assert [file["name"] for file in listed.json()["files"]] == [
-                "конспект.txt"
-            ]
+            assert [file["name"] for file in listed.json()["files"]] == ["конспект.txt"]
 
     answer_started = answer_events[0]
     assert isinstance(answer_started, AnswerStartedEvent)
@@ -331,9 +327,7 @@ def test_resume_of_an_expired_by_duration_session_ends_it() -> None:
         clock.advance(timedelta(hours=4))
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.resume", "sessionId": started.session_id}
-            )
+            socket.send_json({"type": "session.resume", "sessionId": started.session_id})
 
             limit_error = receive_event(socket)
             assert isinstance(limit_error, ErrorEvent)
@@ -367,7 +361,7 @@ def test_reset_ends_the_current_session_and_starts_a_new_one() -> None:
             )
         )
         upload = client.post(
-            "/api/slides",
+            "/api/materials",
             headers={
                 "X-Session-Id": started.session_id,
                 "X-Filename": quote("старые.txt"),
@@ -393,7 +387,7 @@ def test_reset_ends_the_current_session_and_starts_a_new_one() -> None:
     new_session = app.state.session_manager.get(fresh.session_id)
     assert new_session is not None
     assert new_session.transcript.final_lines == ()
-    assert new_session.slides.files == ()
+    assert new_session.materials.files == ()
 
 
 def test_invalid_json_unknown_type_and_oversized_context_keep_connection_open() -> None:

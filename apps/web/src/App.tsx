@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react"
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from "react"
 
 import { Badge } from "@/components/ui/badge"
 import {
@@ -11,6 +18,13 @@ import {
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
+import {
+  MATERIAL_ACCEPT,
+  MAX_MATERIAL_FILES,
+  type MaterialFile,
+  type MaterialsResponse,
+  prepareMaterials,
+} from "@/lib/materials"
 import {
   AUTO_ANSWER_DEDUP_MS,
   focusQuestion,
@@ -63,17 +77,6 @@ type AnswerState = {
 
 type AnswerRequest = {
   question?: string
-}
-
-type SlideFile = {
-  id: string
-  name: string
-  size: number
-  chars: number
-}
-
-type SlidesResponse = {
-  files: SlideFile[]
 }
 
 type AppProps = {
@@ -240,9 +243,10 @@ export function App({
       return true
     }
   })
-  const [slideFiles, setSlideFiles] = useState<SlideFile[]>([])
-  const [slideError, setSlideError] = useState<string | null>(null)
-  const [uploadingSlides, setUploadingSlides] = useState(false)
+  const [materialFiles, setMaterialFiles] = useState<MaterialFile[]>([])
+  const [materialError, setMaterialError] = useState<string | null>(null)
+  const [uploadingMaterials, setUploadingMaterials] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
 
   const phaseRef = useRef<SessionPhase>("connecting")
   const sessionIdRef = useRef<string | null>(null)
@@ -260,6 +264,8 @@ export function App({
   const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
   const answerRequestInFlightRef = useRef(false)
   const finalSegmentsRef = useRef(new Set<string>())
+  const materialFilesRef = useRef<MaterialFile[]>([])
+  const uploadingMaterialsRef = useRef(false)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
@@ -356,17 +362,18 @@ export function App({
     return () => controller.abort()
   }, [])
 
-  const loadSessionSlides = useCallback(async (id: string) => {
+  const loadSessionMaterials = useCallback(async (id: string) => {
     try {
-      const response = await fetch("/api/slides", {
+      const response = await fetch("/api/materials", {
         headers: { "X-Session-Id": id },
       })
       if (!response.ok) {
         return
       }
-      const payload = (await response.json()) as { files?: SlideFile[] }
+      const payload = (await response.json()) as { files?: MaterialFile[] }
       if (sessionIdRef.current === id && Array.isArray(payload.files)) {
-        setSlideFiles(payload.files)
+        materialFilesRef.current = payload.files
+        setMaterialFiles(payload.files)
       }
     } catch {
       // Restoring the material list is best-effort; the session stays usable.
@@ -382,8 +389,9 @@ export function App({
     sessionIdRef.current = null
     setSessionId(null)
     setTranscript([])
-    setSlideFiles([])
-    setSlideError(null)
+    materialFilesRef.current = []
+    setMaterialFiles([])
+    setMaterialError(null)
     setRestoredStartedAt(null)
     setResetConfirmOpen(false)
     answerRequestInFlightRef.current = false
@@ -460,13 +468,14 @@ export function App({
             if (showRestoreHintRef.current) {
               setRestoredStartedAt(event.startedAt)
             }
-            void loadSessionSlides(event.sessionId)
+            void loadSessionMaterials(event.sessionId)
           } else {
             setRestoredStartedAt(null)
             finalSegmentsRef.current.clear()
             setTranscript([])
-            setSlideFiles([])
-            setSlideError(null)
+            materialFilesRef.current = []
+            setMaterialFiles([])
+            setMaterialError(null)
             setAnswer(null)
             setLastAnswerRequest(null)
             setCopied(false)
@@ -553,8 +562,9 @@ export function App({
           setResetConfirmOpen(false)
           finalSegmentsRef.current.clear()
           setTranscript([])
-          setSlideFiles([])
-          setSlideError(null)
+          materialFilesRef.current = []
+          setMaterialFiles([])
+          setMaterialError(null)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
           setAnswer((previous) =>
@@ -633,7 +643,7 @@ export function App({
   }, [
     attachSession,
     client,
-    loadSessionSlides,
+    loadSessionMaterials,
     recoverMissingSession,
     stopCapture,
     updatePhase,
@@ -657,6 +667,10 @@ export function App({
   useEffect(() => {
     answerRef.current = answer
   }, [answer])
+
+  useEffect(() => {
+    materialFilesRef.current = materialFiles
+  }, [materialFiles])
 
   useEffect(() => {
     answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
@@ -792,35 +806,27 @@ export function App({
     }
   }
 
-  async function handleSlideFiles(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? [])
-    event.target.value = ""
-    if (files.length === 0) {
+  async function uploadMaterials(files: File[]) {
+    if (files.length === 0 || uploadingMaterialsRef.current) {
       return
     }
-    if (sessionId === null) {
-      setSlideError("Сначала начните сессию.")
-      return
-    }
-    if (slideFiles.length + files.length > 5) {
-      setSlideError("На сессию можно загрузить не больше 5 файлов.")
-      return
-    }
-    const oversized = files.find((file) => file.size > 50 * 1024 * 1024)
-    if (oversized !== undefined) {
-      setSlideError(`Файл «${oversized.name}» больше 50 МБ.`)
+    const currentSessionId = sessionIdRef.current
+    if (currentSessionId === null) {
+      setMaterialError("Сначала начните сессию.")
       return
     }
 
-    setSlideError(null)
-    setUploadingSlides(true)
+    setMaterialError(null)
+    uploadingMaterialsRef.current = true
+    setUploadingMaterials(true)
     try {
-      let latest = slideFiles
-      for (const file of files) {
-        const response = await fetch("/api/slides", {
+      const prepared = await prepareMaterials(files, materialFilesRef.current)
+      let latest = materialFilesRef.current
+      for (const file of prepared) {
+        const response = await fetch("/api/materials", {
           method: "POST",
           headers: {
-            "X-Session-Id": sessionId,
+            "X-Session-Id": currentSessionId,
             "X-Filename": encodeURIComponent(file.name),
           },
           body: file,
@@ -828,36 +834,86 @@ export function App({
         if (!response.ok) {
           throw new Error(await responseError(response))
         }
-        const payload = (await response.json()) as SlidesResponse
-        latest = payload.files
-        setSlideFiles(latest)
+        const payload = (await response.json()) as MaterialsResponse
+        if (Array.isArray(payload.files)) {
+          latest = payload.files
+          materialFilesRef.current = latest
+          setMaterialFiles(latest)
+        }
       }
     } catch (error) {
-      setSlideError(
-        error instanceof Error ? error.message : "Не удалось загрузить слайды.",
+      setMaterialError(
+        error instanceof Error ? error.message : "Не удалось загрузить материалы.",
       )
     } finally {
-      setUploadingSlides(false)
+      uploadingMaterialsRef.current = false
+      setUploadingMaterials(false)
     }
   }
 
-  async function removeSlide(fileId: string) {
-    if (sessionId === null) {
+  function handleMaterialFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    void uploadMaterials(files)
+  }
+
+  function handleMaterialDragEnter(event: DragEvent<HTMLDivElement>) {
+    if (!canUploadMaterials) {
       return
     }
-    setSlideError(null)
+    event.preventDefault()
+    setDragActive(true)
+  }
+
+  function handleMaterialDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!canUploadMaterials) {
+      return
+    }
+    event.preventDefault()
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy"
+    }
+    setDragActive(true)
+  }
+
+  function handleMaterialDragLeave(event: DragEvent<HTMLDivElement>) {
+    const target = event.relatedTarget
+    if (target instanceof Node && event.currentTarget.contains(target)) {
+      return
+    }
+    setDragActive(false)
+  }
+
+  function handleMaterialDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setDragActive(false)
+    if (!canUploadMaterials) {
+      return
+    }
+    void uploadMaterials(Array.from(event.dataTransfer?.files ?? []))
+  }
+
+  async function removeMaterial(fileId: string) {
+    const currentSessionId = sessionIdRef.current
+    if (currentSessionId === null) {
+      return
+    }
+    setMaterialError(null)
     try {
-      const response = await fetch(`/api/slides/${fileId}`, {
+      const response = await fetch(`/api/materials/${fileId}`, {
         method: "DELETE",
-        headers: { "X-Session-Id": sessionId },
+        headers: { "X-Session-Id": currentSessionId },
       })
       if (!response.ok) {
         throw new Error(await responseError(response))
       }
-      const payload = (await response.json()) as SlidesResponse
-      setSlideFiles(payload.files)
+      const payload = (await response.json()) as MaterialsResponse
+      if (Array.isArray(payload.files)) {
+        materialFilesRef.current = payload.files
+        setMaterialFiles(payload.files)
+      }
     } catch (error) {
-      setSlideError(
+      setMaterialError(
         error instanceof Error ? error.message : "Не удалось удалить файл.",
       )
     }
@@ -1003,6 +1059,7 @@ export function App({
     phase === "ended" ||
     phase === "disconnected"
   const sessionAlive = isSessionAlive(phase)
+  const canUploadMaterials = sessionId !== null && !uploadingMaterials
   const presentedAnswer = answer === null ? null : presentAnswer(answer.text)
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
@@ -1065,46 +1122,71 @@ export function App({
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium">Слайды лекции</p>
+                <p className="text-sm font-medium">Материалы лекции</p>
+                <span className="text-xs text-muted-foreground">
+                  {materialFiles.length} / {MAX_MATERIAL_FILES}
+                </span>
+              </div>
+
+              <div
+                data-testid="material-drop-zone"
+                data-dragging={dragActive ? "true" : "false"}
+                role="group"
+                aria-label="Зона загрузки материалов"
+                onDragEnter={handleMaterialDragEnter}
+                onDragOver={handleMaterialDragOver}
+                onDragLeave={handleMaterialDragLeave}
+                onDrop={handleMaterialDrop}
+                className={`space-y-3 rounded-lg border-2 border-dashed px-4 py-5 text-center transition-colors ${
+                  dragActive
+                    ? "border-primary bg-primary/5 ring-2 ring-primary"
+                    : "border-muted-foreground/30 bg-muted/20"
+                }`}
+              >
+                <p className="text-sm">
+                  Перетащите файлы сюда или выберите их на устройстве.
+                </p>
                 <label
-                  htmlFor="slide-upload"
+                  htmlFor="material-upload"
                   className={`${secondaryButtonClass} ${
-                    !sessionAlive || uploadingSlides
+                    !canUploadMaterials
                       ? "pointer-events-none opacity-50"
                       : "cursor-pointer"
                   }`}
                 >
-                  {uploadingSlides ? "Загружаем…" : "Добавить файлы"}
+                  {uploadingMaterials ? "Загружаем…" : "Добавить файлы"}
                 </label>
                 <input
-                  id="slide-upload"
+                  id="material-upload"
                   type="file"
                   multiple
-                  accept=".pdf,.pptx,.docx,.txt,.md"
-                  onChange={(event) => void handleSlideFiles(event)}
-                  disabled={!sessionAlive || uploadingSlides}
+                  accept={MATERIAL_ACCEPT}
+                  onChange={handleMaterialFiles}
+                  disabled={!canUploadMaterials}
                   className="sr-only"
                 />
+                <p className="text-xs text-muted-foreground">
+                  PDF, PPTX, DOCX, TXT, MD и фото JPEG, PNG, WebP, GIF. До 10 файлов,
+                  50 МБ на файл и 150 МБ на сессию. Фото ужимаются до 1920px, у GIF
+                  берётся первый кадр.
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground">
-                PDF, PPTX, DOCX, TXT, MD · до 50 МБ. Материалы сохраняются в сессии:
-                пауза и перезагрузка страницы их не удаляют.
-              </p>
 
-              {slideError !== null && (
+              {materialError !== null && (
                 <p
                   role="alert"
                   className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
                 >
-                  {slideError}
+                  {materialError}
                 </p>
               )}
 
-              {slideFiles.length > 0 && (
+              {materialFiles.length > 0 && (
                 <ul className="space-y-1 text-sm">
-                  {slideFiles.map((file) => (
+                  {materialFiles.map((file) => (
                     <li
                       key={file.id}
+                      data-testid={`material-${file.id}`}
                       className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
                     >
                       <span className="min-w-0 break-words">
@@ -1115,7 +1197,7 @@ export function App({
                       </span>
                       <button
                         type="button"
-                        onClick={() => void removeSlide(file.id)}
+                        onClick={() => void removeMaterial(file.id)}
                         aria-label={`Удалить ${file.name}`}
                         className="shrink-0 text-sm font-medium underline underline-offset-2"
                       >

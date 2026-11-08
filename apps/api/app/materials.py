@@ -1,8 +1,9 @@
-"""In-memory lecture slide parsing and per-session storage."""
+"""In-memory lecture material parsing and per-session storage."""
 
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from docx import Document
@@ -11,14 +12,33 @@ from pypdf import PdfReader
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_BYTES = 150 * 1024 * 1024
-MAX_FILES = 5
+MAX_FILES = 10
 MAX_FILE_CHARS = 100_000
 MAX_TOTAL_CHARS = 200_000
-ALLOWED_EXTENSIONS = {".pdf", ".pptx", ".docx", ".txt", ".md"}
+
+SLIDE_MIME_TYPES = {
+    ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+}
+
+PHOTO_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+MIME_TYPES = {**SLIDE_MIME_TYPES, **PHOTO_MIME_TYPES}
+
+type MaterialKind = Literal["slides", "photo"]
 
 
-class SlideError(Exception):
-    """A user-facing slide upload failure."""
+class MaterialError(Exception):
+    """A user-facing material upload failure."""
 
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
@@ -27,53 +47,77 @@ class SlideError(Exception):
 
 
 @dataclass(frozen=True)
-class SlideFile:
+class MaterialFile:
     file_id: str
     name: str
     size: int
+    mime: str
+    kind: MaterialKind
     chars: int
     text: str
+    data: bytes
 
 
 @dataclass
-class SessionSlides:
-    """Parsed slide text that lives only for one lecture session."""
+class SessionMaterials:
+    """Lecture materials that live only for one session."""
 
     max_file_bytes: int = MAX_FILE_BYTES
     max_total_bytes: int = MAX_TOTAL_BYTES
     max_files: int = MAX_FILES
     max_file_chars: int = MAX_FILE_CHARS
     max_total_chars: int = MAX_TOTAL_CHARS
-    _files: list[SlideFile] = field(default_factory=list)
+    _files: list[MaterialFile] = field(default_factory=list)
 
     @property
-    def files(self) -> tuple[SlideFile, ...]:
+    def files(self) -> tuple[MaterialFile, ...]:
         return tuple(self._files)
 
-    def add(self, filename: str, data: bytes) -> SlideFile:
-        name = Path(filename or "slides").name
+    def add(self, filename: str, data: bytes) -> MaterialFile:
+        name = Path(filename or "material").name
         extension = Path(name).suffix.lower()
-        if extension not in ALLOWED_EXTENSIONS:
-            raise SlideError(415, "Поддерживаются PDF, PPTX, DOCX, TXT и MD.")
+        mime = MIME_TYPES.get(extension)
+        if mime is None:
+            raise MaterialError(
+                415,
+                "Поддерживаются PDF, PPTX, DOCX, TXT, MD и фото JPEG, PNG, WebP, GIF.",
+            )
         if len(data) > self.max_file_bytes:
-            raise SlideError(413, "Файл больше 50 МБ.")
+            raise MaterialError(
+                413,
+                f"Файл больше {_format_bytes(self.max_file_bytes)}.",
+            )
         if len(self._files) >= self.max_files:
-            raise SlideError(400, "На сессию можно загрузить не больше 5 файлов.")
+            raise MaterialError(
+                400,
+                f"На сессию можно загрузить не больше {self.max_files} "
+                f"{_files_word(self.max_files)}.",
+            )
         if self._total_size() + len(data) > self.max_total_bytes:
-            raise SlideError(413, "Суммарный размер слайдов больше 150 МБ.")
+            raise MaterialError(
+                413,
+                f"Суммарный размер материалов больше {_format_bytes(self.max_total_bytes)}.",
+            )
 
-        text = _extract_text(extension, data)
-        if len(text) > self.max_file_chars:
-            text = text[: self.max_file_chars] + "\n(текст обрезан)"
-        if not text.strip():
-            raise SlideError(400, "В файле не найден текст.")
+        kind: MaterialKind = "photo" if extension in PHOTO_MIME_TYPES else "slides"
+        if kind == "photo":
+            text = ""
+        else:
+            text = _extract_text(extension, data)
+            if len(text) > self.max_file_chars:
+                text = text[: self.max_file_chars] + "\n(текст обрезан)"
+            if not text.strip():
+                raise MaterialError(400, "В файле не найден текст.")
 
-        file = SlideFile(
+        file = MaterialFile(
             file_id=uuid4().hex,
             name=name,
             size=len(data),
+            mime=mime,
+            kind=kind,
             chars=len(text),
             text=text,
+            data=data,
         )
         self._files.append(file)
         return file
@@ -94,6 +138,8 @@ class SessionSlides:
         for file in self._files:
             if remaining <= 0:
                 break
+            if file.kind != "slides":
+                continue
             text = file.text[:remaining]
             if not text:
                 continue
@@ -109,6 +155,22 @@ class SessionSlides:
         return sum(file.size for file in self._files)
 
 
+def _format_bytes(value: int) -> str:
+    if value >= 1024 * 1024 and value % (1024 * 1024) == 0:
+        return f"{value // (1024 * 1024)} МБ"
+    if value >= 1024 and value % 1024 == 0:
+        return f"{value // 1024} КБ"
+    return f"{value} Б"
+
+
+def _files_word(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return "файл"
+    if count % 10 in {2, 3, 4} and count % 100 not in {12, 13, 14}:
+        return "файла"
+    return "файлов"
+
+
 def _extract_text(extension: str, data: bytes) -> str:
     try:
         if extension == ".pdf":
@@ -118,10 +180,10 @@ def _extract_text(extension: str, data: bytes) -> str:
         if extension == ".docx":
             return _extract_docx(data)
         return data.decode("utf-8-sig", errors="replace")
-    except SlideError:
+    except MaterialError:
         raise
     except Exception as exc:
-        raise SlideError(400, "Не удалось прочитать файл слайдов.") from exc
+        raise MaterialError(400, "Не удалось прочитать файл материала.") from exc
 
 
 def _extract_pdf(data: bytes) -> str:

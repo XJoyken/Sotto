@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
-from app.slides import SessionSlides
+from app.materials import SessionMaterials
 from app.transcript import SessionTranscript
 
 
@@ -34,7 +34,7 @@ class Session:
     last_activity_at: datetime
     recording: bool = False
     transcript: SessionTranscript = field(default_factory=SessionTranscript)
-    slides: SessionSlides = field(default_factory=SessionSlides)
+    materials: SessionMaterials = field(default_factory=SessionMaterials)
 
 
 @dataclass(frozen=True)
