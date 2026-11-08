@@ -104,9 +104,12 @@ LOG_LEVEL=INFO
 LOG_TRANSCRIPT=false
 ```
 
-`GEMINI_MODEL=gemini-3.8-flash` and
-`GEMINI_FALLBACK_MODELS=gemini-3.6-flash,gemini-3.5-flash-lite` are the defaults. The service
-reads this file as root before dropping to the `sotto` user; mode `0600` is intentional.
+The repository defaults are `GEMINI_MODEL=gemini-3.8-flash` and
+`GEMINI_FALLBACK_MODELS=gemini-3.6-flash,gemini-3.5-flash-lite`, with
+`GEMINI_TIMEOUT_SECONDS=10`. While the 3.8 daily quota is exhausted, run the primary as
+`gemini-3.6-flash` and use `gemini-3.5-flash-lite,gemini-3.8-flash` as fallbacks; switch back to
+the 3.8-first order after the quota resets. The service reads this file as root before dropping to
+the `sotto` user; mode `0600` is intentional.
 
 ## 6. API service
 

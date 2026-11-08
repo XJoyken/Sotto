@@ -129,7 +129,7 @@ gitignored; only `.env.example` is committed.
 | `GEMINI_API_KEY` | — | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Primary Gemini model used for answers. |
 | `GEMINI_FALLBACK_MODELS` | `gemini-3.6-flash,gemini-3.5-flash-lite` | Ordered fallback models for quota, 5xx and timeout errors. |
-| `GEMINI_TIMEOUT_SECONDS` | `60` | Timeout for one Gemini request. |
+| `GEMINI_TIMEOUT_SECONDS` | `10` | Timeout for one Gemini request. |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed for CORS and `/ws`. |
 | `LOG_LEVEL` | `INFO` | Root log level (`DEBUG`, `INFO`, `WARNING`, …). |
 | `LOG_TRANSCRIPT` | `false` | Also log ASR transcript text; keep off in normal runs. |
