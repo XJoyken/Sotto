@@ -28,6 +28,7 @@ import {
   type MaterialsResponse,
   prepareMaterials,
 } from "@/lib/materials"
+import { addPendingQuestion, takePendingBatch } from "@/lib/pendingQuestions"
 import {
   AUTO_ANSWER_DEDUP_MS,
   focusQuestion,
@@ -236,6 +237,7 @@ export function App({
   )
   const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null)
   const [answerPreparing, setAnswerPreparing] = useState(false)
+  const [pendingQuestions, setPendingQuestions] = useState<string[]>([])
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
@@ -287,6 +289,10 @@ export function App({
     setAnswers([])
     setExpandedAnswerIds(new Set())
     setCopiedAnswerId(null)
+  }, [])
+
+  const clearPendingQuestions = useCallback(() => {
+    setPendingQuestions([])
   }, [])
 
   const clearAnswers = useCallback(() => {
@@ -420,6 +426,7 @@ export function App({
     setResetConfirmOpen(false)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
+    clearPendingQuestions()
     clearAnswers()
     updatePhase("connecting")
     if (client.getStatus() === "open") {
@@ -427,7 +434,7 @@ export function App({
     } else {
       client.connect()
     }
-  }, [clearAnswers, client, sendStart, updatePhase])
+  }, [clearAnswers, clearPendingQuestions, client, sendStart, updatePhase])
 
   useEffect(() => {
     const unsubscribeStatus = client.onStatusChange((status) => {
@@ -455,6 +462,7 @@ export function App({
           setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
+          clearPendingQuestions()
           const activeAnswer = answerRef.current
           if (activeAnswer !== null) {
             recordAnswer({
@@ -497,6 +505,7 @@ export function App({
           if (event.restored) {
             clearAnswerFeed()
           } else {
+            clearPendingQuestions()
             clearAnswers()
           }
           if (hasPendingContext) {
@@ -563,25 +572,28 @@ export function App({
               status: "final",
             }),
           )
-          {
+          if (!event.replay) {
             const focusedQuestion = focusQuestion(event.text)
             const lastAuto = lastAutoQuestionRef.current
             const now = Date.now()
-            if (
+            const shouldAutoAnswer =
               !alreadyFinal &&
               autoAnswerEnabledRef.current &&
               phaseRef.current === "active" &&
               answerRef.current === null &&
               !answerRequestInFlightRef.current &&
-              focusedQuestion !== null &&
               (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
-            ) {
+            if (focusedQuestion !== null && shouldAutoAnswer) {
               lastAutoQuestionRef.current = { at: now }
               answerRequestInFlightRef.current = true
               setAnswerPreparing(true)
               setErrorMessage(null)
               setCopiedAnswerId(null)
               client.send({ type: "answer.request", question: focusedQuestion })
+            } else if (focusedQuestion !== null && !alreadyFinal) {
+              setPendingQuestions((previous) =>
+                addPendingQuestion(previous, focusedQuestion),
+              )
             }
           }
           break
@@ -614,6 +626,7 @@ export function App({
           setMaterialError(null)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
+          clearPendingQuestions()
           clearAnswers()
           break
         case "answer.started": {
@@ -711,6 +724,7 @@ export function App({
     attachSession,
     clearAnswerFeed,
     clearAnswers,
+    clearPendingQuestions,
     client,
     loadSessionMaterials,
     recordAnswer,
@@ -796,10 +810,21 @@ export function App({
       return
     }
     const trimmed = question.trim()
-    const transcriptTail =
-      trimmed === "" ? lastSentences(transcript.map((entry) => entry.text)) : ""
-    const questionText =
-      trimmed !== "" ? trimmed : transcriptTail !== "" ? transcriptTail : null
+    let questionText: string | null
+    if (trimmed !== "") {
+      questionText = trimmed
+    } else {
+      const batch = takePendingBatch(pendingQuestions)
+      if (batch !== null) {
+        questionText = batch.question
+        setPendingQuestions(batch.remaining)
+      } else {
+        const transcriptTail = lastSentences(
+          transcript.map((entry) => entry.text),
+        )
+        questionText = transcriptTail !== "" ? transcriptTail : null
+      }
+    }
     setErrorMessage(null)
     setCopiedAnswerId(null)
     answerRequestInFlightRef.current = true
@@ -1079,6 +1104,7 @@ export function App({
     setBrowserNotice(null)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
+    clearPendingQuestions()
     updatePhase("connecting")
     if (sessionIdRef.current === null) {
       if (client.getStatus() === "open") {
@@ -1502,6 +1528,15 @@ export function App({
                 placeholder="Например: что такое машинное обучение?"
                 className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
+              {pendingQuestions.length > 0 && (
+                <p
+                  data-testid="pending-questions-count"
+                  aria-live="polite"
+                  className="text-sm font-medium"
+                >
+                  Вопросов без ответа: {pendingQuestions.length}
+                </p>
+              )}
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -1518,8 +1553,9 @@ export function App({
                 )}
               </div>
               <p id="question-hint" className="text-xs text-muted-foreground">
-                Если поле пустое, ассистент ответит по последним двум предложениям
-                стенограммы.
+                {pendingQuestions.length > 0
+                  ? "Если поле пустое, ассистент ответит на вопросы без ответа: не больше трёх за раз."
+                  : "Если поле пустое, ассистент ответит по последним двум предложениям стенограммы."}
               </p>
             </div>
           </CardContent>

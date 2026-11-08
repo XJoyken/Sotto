@@ -94,6 +94,7 @@ class TranscriptFinalEvent(ContractModel):
     text: str
     start_ms: int = Field(ge=0)
     end_ms: int = Field(ge=0)
+    replay: bool = False
 
 
 class AnswerStartedEvent(ContractModel):

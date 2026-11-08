@@ -223,6 +223,7 @@ def test_disconnect_keeps_the_session_and_restore_returns_its_transcript() -> No
             assert isinstance(replayed, TranscriptFinalEvent)
             assert replayed.segment_id == "segment-1"
             assert replayed.text == "Последняя фраза лекции."
+            assert replayed.replay is True
 
             socket.send_json({"type": "answer.request"})
             answer_events = receive_until_answer_done(socket)

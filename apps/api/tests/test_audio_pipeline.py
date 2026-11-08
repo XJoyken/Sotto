@@ -427,6 +427,7 @@ def test_restore_continues_transcript_timestamps_after_the_last_final() -> None:
         assert history.answers == []
         assert isinstance(replayed, TranscriptFinalEvent)
         assert replayed.segment_id == first_final.segment_id
+        assert replayed.replay is True
 
         send_audio(socket, pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
@@ -436,6 +437,7 @@ def test_restore_continues_transcript_timestamps_after_the_last_final() -> None:
         event for event in second_paused if isinstance(event, TranscriptFinalEvent)
     )
     assert second_final.text == "Вторая фраза."
+    assert second_final.replay is False
     assert second_final.start_ms >= first_final.end_ms
     assert second_final.end_ms > second_final.start_ms
 
