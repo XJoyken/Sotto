@@ -1,0 +1,168 @@
+"""Unit tests for the Gemini adapter; the SDK client is always faked."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from google.genai import errors
+
+from app.gemini_llm import SYSTEM_INSTRUCTION, GeminiLLM, build_prompt
+from app.llm import LLMError
+
+
+@dataclass
+class Chunk:
+    text: str | None
+
+
+@dataclass
+class FakeStream:
+    chunks: list[Chunk]
+
+    def __aiter__(self) -> AsyncIterator[Chunk]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[Chunk]:
+        for chunk in self.chunks:
+            yield chunk
+
+
+@dataclass
+class FakeModels:
+    chunks: list[Chunk] = field(default_factory=list)
+    error: Exception | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    async def generate_content_stream(
+        self,
+        *,
+        model: str,
+        contents: str,
+        config: Any,
+    ) -> FakeStream:
+        self.calls.append({"model": model, "contents": contents, "config": config})
+        if self.error is not None:
+            raise self.error
+        return FakeStream(self.chunks)
+
+
+@dataclass
+class FakeAio:
+    models: FakeModels
+    closed: bool = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@dataclass
+class FakeClient:
+    models: FakeModels
+    aio: FakeAio = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.aio = FakeAio(models=self.models)
+
+
+def collect(adapter: GeminiLLM) -> list[str]:
+    async def scenario() -> list[str]:
+        return [
+            delta
+            async for delta in adapter.stream_answer(
+                question="Что такое машинное обучение?",
+                lecture_context="Тема: машинное обучение",
+                transcript_excerpt="[0:00] Вступление",
+            )
+        ]
+
+    return asyncio.run(scenario())
+
+
+def test_streams_chunks_and_sends_prompt_configuration() -> None:
+    models = FakeModels(chunks=[Chunk("Ответ "), Chunk("по лекции."), Chunk(None), Chunk("")])
+    adapter = GeminiLLM(
+        api_key="test-key",
+        model="gemini-test",
+        client=FakeClient(models=models),
+    )
+
+    deltas = collect(adapter)
+
+    assert deltas == ["Ответ ", "по лекции."]
+    call = models.calls[0]
+    assert call["model"] == "gemini-test"
+    assert "Тема: машинное обучение" in call["contents"]
+    assert "[0:00] Вступление" in call["contents"]
+    assert "Что такое машинное обучение?" in call["contents"]
+    config = call["config"]
+    assert config.system_instruction == SYSTEM_INSTRUCTION
+    assert config.temperature == 0.3
+
+
+def test_prompt_marks_empty_context_and_transcript() -> None:
+    prompt = build_prompt("Вопрос?", "", "")
+
+    assert "Контекст лекции не указан." in prompt
+    assert "Стенограмма пока пуста." in prompt
+
+
+def test_prompt_truncates_context_to_4000_characters() -> None:
+    prompt = build_prompt("Вопрос?", "x" * 5000, "текст")
+
+    assert "x" * 4000 in prompt
+    assert "x" * 4001 not in prompt
+
+
+def test_system_instruction_requires_brief_answers_and_no_invented_slides() -> None:
+    assert "3–6" in SYSTEM_INSTRUCTION
+    assert "языке вопроса" in SYSTEM_INSTRUCTION
+    assert "слайды" in SYSTEM_INSTRUCTION
+
+
+def test_rate_limit_error_is_wrapped_in_llm_error() -> None:
+    models = FakeModels(
+        error=errors.ClientError(
+            429,
+            {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}},
+        )
+    )
+    adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
+
+    with pytest.raises(LLMError):
+        collect(adapter)
+
+
+def test_server_error_is_wrapped_in_llm_error() -> None:
+    models = FakeModels(error=errors.ServerError(503, {"error": {"code": 503, "message": "down"}}))
+    adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
+
+    with pytest.raises(LLMError):
+        collect(adapter)
+
+
+def test_timeout_is_wrapped_in_llm_error() -> None:
+    models = FakeModels(error=TimeoutError("timed out"))
+    adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
+
+    with pytest.raises(LLMError):
+        collect(adapter)
+
+
+def test_owned_client_gets_api_key_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    models = FakeModels(chunks=[Chunk("ok")])
+
+    def create_client(**kwargs: Any) -> FakeClient:
+        captured.update(kwargs)
+        return FakeClient(models=models)
+
+    monkeypatch.setattr("app.gemini_llm.genai.Client", create_client)
+
+    adapter = GeminiLLM(api_key="secret-key", timeout_seconds=12.5)
+
+    assert captured["api_key"] == "secret-key"
+    assert captured["http_options"].timeout == 12_500
+    asyncio.run(adapter.aclose())
+    assert adapter._client.aio.closed is True  # noqa: SLF001 - closing owned resources

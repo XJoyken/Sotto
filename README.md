@@ -4,8 +4,8 @@ Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answe
 questions from the lecture context. This repository currently contains the walking-skeleton
 foundation, the typed WebSocket session contract, and the audio-to-transcript pipeline: a web
 app, an API, shared JSON fixtures, shared root commands, and CI. ASR uses a deterministic fake
-by default and can be switched to the real Groq Whisper adapter; answers use a deterministic
-fake LLM until the Gemini adapter arrives in a later ticket.
+by default and can be switched to the real Groq Whisper adapter; answers use a deterministic fake
+LLM by default and can be switched to Gemini through the official SDK.
 
 ## Prerequisites
 
@@ -58,8 +58,8 @@ returns `transcript.partial` events that appear in the transcript card. The defa
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
 are removed. The answer card sends a typed question (or asks about the latest final phrase) and
-shows the streamed response from the fake LLM. Stopping either process stops both
-(`concurrently --kill-others`).
+shows the streamed response from the fake LLM by default; set `LLM_PROVIDER=gemini` to use the
+real Gemini adapter. Stopping either process stops both (`concurrently --kill-others`).
 
 ## Root commands
 
@@ -70,6 +70,7 @@ shows the streamed response from the fake LLM. Stopping either process stops bot
 | `npm run typecheck` | `tsc --noEmit` for the web app, mypy for the API. |
 | `npm run test` | Vitest for the web app, pytest for the API. |
 | `npm run smoke:asr` | Sends a local WAV file to the real Groq ASR and prints the text and latency. |
+| `npm run smoke:llm` | Streams a real Gemini answer for a question and prints timings. |
 | `npm run build` | Production build of the web app (`apps/web/dist`). |
 
 Backend checks can also be run directly from `apps/api`:
@@ -104,6 +105,10 @@ gitignored; only `.env.example` is committed.
 | `GROQ_MODEL` | `whisper-large-v3-turbo` | Groq transcription model. |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible Groq API base URL. |
 | `GROQ_TIMEOUT_SECONDS` | `60` | Timeout for one transcription request. |
+| `LLM_PROVIDER` | `fake` | `fake` for offline tests, `gemini` for real answers. |
+| `GEMINI_API_KEY` | — | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model used for answers. |
+| `GEMINI_TIMEOUT_SECONDS` | `60` | Timeout for one Gemini request. |
 
 ## Real Groq ASR (optional)
 
@@ -137,8 +142,41 @@ The command prints the recognized text, detected language, audio duration and re
 Per-chunk logs include the session ID, chunk number, provider, model, audio duration, Groq
 latency and character count. Transcript text is not logged.
 
-The provider variables listed as comments in `.env.example` for Gemini and log settings will be
-wired up in later tickets.
+## Real Gemini answers (optional)
+
+The fake LLM is the default so tests and CI need no credentials. To answer with Gemini, add the
+key to the repository `.env` (never commit it):
+
+```bash
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your-key
+```
+
+or export it for one run:
+
+```bash
+LLM_PROVIDER=gemini GEMINI_API_KEY=your-key npm run dev
+```
+
+Selecting `LLM_PROVIDER=gemini` without `GEMINI_API_KEY` stops the API at startup with a message
+that names the missing variable. The adapter uses the official `google-genai` SDK, streams
+`answer.delta` events without changing the WebSocket contract, and asks for a 3–6 sentence answer
+in the question language based first on the lecture context and transcript. Rate limits, timeouts
+and 5xx responses become recoverable `llm_failed` errors; the answer card keeps the partial text
+and offers a retry.
+
+Answer logs include the time to the first token, total response time, character count, provider
+and model. The answer text is not logged.
+
+To check Gemini without the browser:
+
+```bash
+npm run smoke:llm -- --question "Что такое машинное обучение?" \
+  --context "Тема лекции: введение в ML"
+```
+
+The command streams the answer to stdout and prints time to first token, total time and character
+count. The log settings in `.env.example` will be wired up in a later ticket.
 
 ## Repository structure
 
@@ -152,6 +190,7 @@ wired up in later tickets.
 │   │   │   ├── audio.py      AudioConfig, Silero VAD and fake VAD
 │   │   │   ├── config.py     Environment settings and provider selection
 │   │   │   ├── events.py     Pydantic event contract
+│   │   │   ├── gemini_llm.py Real Gemini answer adapter
 │   │   │   ├── groq_asr.py   Real Groq Whisper adapter
 │   │   │   ├── llm.py        LLM protocol and deterministic fake
 │   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
@@ -224,8 +263,9 @@ same interface.
   calls the LLM.
 - The LLM request contains the question, the lecture context (up to 4000 characters) and the
   final transcript from the last 10 minutes, formatted with `mm:ss` timestamps.
-- The deterministic `FakeLLM` streams several deltas: `answer.started`, one or more
-  `answer.delta`, then `answer.done` whose text equals the concatenated deltas.
+- The configured LLM provider (the deterministic fake by default, Gemini when selected) streams
+  several deltas: `answer.started`, one or more `answer.delta`, then `answer.done` whose text
+  equals the concatenated deltas.
 - Only one answer runs per session. A second request while streaming returns
   `answer_in_progress` and leaves the first answer untouched.
 - An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and

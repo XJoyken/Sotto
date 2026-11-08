@@ -1,0 +1,91 @@
+"""Gemini answer adapter built on the official google-genai SDK."""
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from google import genai
+from google.genai import types
+
+from app.llm import LLMError
+
+MAX_LECTURE_CONTEXT_CHARS = 4000
+DEFAULT_MODEL = "gemini-2.5-flash"
+
+SYSTEM_INSTRUCTION = (
+    "Ты — ассистент на лекции. Отвечай кратко, в 3–6 предложениях, на языке вопроса. "
+    "Сначала опирайся на контекст лекции и стенограмму. Если данных не хватает, честно "
+    "скажи об этом и дай общий ответ. Не выдумывай ссылки на слайды, номера страниц, "
+    "цитаты и источники."
+)
+
+
+def build_prompt(question: str, lecture_context: str, transcript_excerpt: str) -> str:
+    context = lecture_context.strip()[:MAX_LECTURE_CONTEXT_CHARS]
+    transcript = transcript_excerpt.strip()
+    return (
+        "Контекст лекции:\n"
+        f"{context or 'Контекст лекции не указан.'}\n\n"
+        "Последние 10 минут стенограммы:\n"
+        f"{transcript or 'Стенограмма пока пуста.'}\n\n"
+        "Вопрос студента:\n"
+        f"{question.strip()}"
+    )
+
+
+class GeminiLLM:
+    """Streams Gemini answers through the official asynchronous SDK client."""
+
+    provider_name = "gemini"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = DEFAULT_MODEL,
+        timeout_seconds: float = 60.0,
+        client: Any | None = None,
+    ) -> None:
+        self.model = model
+        self._owns_client = client is None
+        if client is None:
+            self._client: Any = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=int(timeout_seconds * 1000)),
+            )
+        else:
+            self._client = client
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aio.aclose()
+
+    def stream_answer(
+        self,
+        *,
+        question: str,
+        lecture_context: str,
+        transcript_excerpt: str,
+    ) -> AsyncIterator[str]:
+        return self._stream(question, lecture_context, transcript_excerpt)
+
+    async def _stream(
+        self,
+        question: str,
+        lecture_context: str,
+        transcript_excerpt: str,
+    ) -> AsyncIterator[str]:
+        try:
+            stream = await self._client.aio.models.generate_content_stream(
+                model=self.model,
+                contents=build_prompt(question, lecture_context, transcript_excerpt),
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    temperature=0.3,
+                ),
+            )
+            async for chunk in stream:
+                text = chunk.text
+                if text:
+                    yield text
+        except Exception as exc:
+            raise LLMError("Gemini answer request failed") from exc
