@@ -1,5 +1,6 @@
 """In-memory lecture material parsing and per-session storage."""
 
+import logging
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -10,11 +11,15 @@ from docx import Document
 from pptx import Presentation
 from pypdf import PdfReader
 
+from app.previews import CONVERTIBLE_EXTENSIONS, LibreOfficePreviewConverter, PreviewConverter
+
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_BYTES = 150 * 1024 * 1024
 MAX_FILES = 10
 MAX_FILE_CHARS = 100_000
 MAX_TOTAL_CHARS = 200_000
+
+logger = logging.getLogger(__name__)
 
 SLIDE_MIME_TYPES = {
     ".pdf": "application/pdf",
@@ -56,6 +61,11 @@ class MaterialFile:
     chars: int
     text: str
     data: bytes
+    preview: bytes | None = None
+
+    @property
+    def has_preview(self) -> bool:
+        return self.kind == "photo" or self.preview is not None
 
 
 @dataclass
@@ -67,6 +77,7 @@ class SessionMaterials:
     max_files: int = MAX_FILES
     max_file_chars: int = MAX_FILE_CHARS
     max_total_chars: int = MAX_TOTAL_CHARS
+    preview_converter: PreviewConverter = field(default_factory=LibreOfficePreviewConverter)
     _files: list[MaterialFile] = field(default_factory=list)
 
     @property
@@ -109,6 +120,13 @@ class SessionMaterials:
             if not text.strip():
                 raise MaterialError(400, "В файле не найден текст.")
 
+        preview: bytes | None = None
+        if kind == "slides" and extension in CONVERTIBLE_EXTENSIONS:
+            try:
+                preview = self.preview_converter.first_page_png(extension, data)
+            except Exception:
+                logger.exception("material preview conversion failed name=%s", name)
+
         file = MaterialFile(
             file_id=uuid4().hex,
             name=name,
@@ -118,6 +136,7 @@ class SessionMaterials:
             chars=len(text),
             text=text,
             data=data,
+            preview=preview,
         )
         self._files.append(file)
         return file

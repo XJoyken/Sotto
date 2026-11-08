@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { MaterialCard } from "@/components/material-card"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
@@ -174,13 +175,6 @@ function formatTimestamp(milliseconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} КБ`
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
 }
 
 async function responseError(response: Response): Promise<string> {
@@ -1181,29 +1175,17 @@ export function App({
                 </p>
               )}
 
-              {materialFiles.length > 0 && (
-                <ul className="space-y-1 text-sm">
+              {sessionId !== null && materialFiles.length > 0 && (
+                <ul className="grid gap-3 sm:grid-cols-2">
                   {materialFiles.map((file) => (
-                    <li
+                    <MaterialCard
                       key={file.id}
-                      data-testid={`material-${file.id}`}
-                      className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
-                    >
-                      <span className="min-w-0 break-words">
-                        {file.name}{" "}
-                        <span className="text-xs text-muted-foreground">
-                          {formatBytes(file.size)}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void removeMaterial(file.id)}
-                        aria-label={`Удалить ${file.name}`}
-                        className="shrink-0 text-sm font-medium underline underline-offset-2"
-                      >
-                        Удалить
-                      </button>
-                    </li>
+                      file={file}
+                      sessionId={sessionId}
+                      onRemove={(fileId) => {
+                        void removeMaterial(fileId)
+                      }}
+                    />
                   ))}
                 </ul>
               )}

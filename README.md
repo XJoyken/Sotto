@@ -17,6 +17,10 @@ LLM by default and can be switched to Gemini through the official SDK.
 Install `uv` with Homebrew (`brew install uv`) or the official installer:
 <https://docs.astral.sh/uv/getting-started/installation/>.
 
+Material previews render the first page of PDF, PPTX and DOCX through headless LibreOffice. On
+macOS install it with `brew install --cask libreoffice`. Without it uploads still work, but those
+cards have no preview image.
+
 ## Install
 
 From the repository root:
@@ -72,8 +76,11 @@ scroll area. Lecture materials accept PDF, PPTX, DOCX, TXT and MD slides plus JP
 board photos: up to 50 MB per file, 10 files and 150 MB per session. Materials can be added before
 recording starts, while it runs or during a pause, by dragging files onto the highlighted zone or
 through the file picker. Photos are downscaled in the browser to 1920px on the long side and
-re-encoded as JPEG at quality 0.85; a GIF keeps its first frame. Stopping either
-process stops both (`concurrently --kill-others`).
+re-encoded as JPEG at quality 0.85; a GIF keeps its first frame. Each material card shows a type
+badge and a preview: the photo itself or the first page of a PDF, PPTX or DOCX rendered by
+LibreOffice at upload, and a full PDF can be opened from the card. Without LibreOffice uploads
+still succeed and the card simply shows no preview image. Stopping either process stops both
+(`concurrently --kill-others`).
 
 ## Production deployment
 

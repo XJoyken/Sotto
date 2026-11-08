@@ -32,6 +32,16 @@ Artifacts in this directory:
 - The repository cloned on the server.
 - A non-root `sotto` user for the app; `sudo` is used only for service and Caddy commands.
 
+Material previews render the first page of PDF, PPTX and DOCX through headless LibreOffice. On a
+Mac install it with the Homebrew cask:
+
+```bash
+brew install --cask libreoffice
+```
+
+On the Oracle VM the packages are installed in section 2. Without LibreOffice uploads still
+succeed, but PDF, PPTX and DOCX cards simply have no preview image.
+
 ## 1. Oracle VM
 
 1. Create an Always Free Ampere A1 instance with Ubuntu 24.04.
@@ -45,6 +55,9 @@ Artifacts in this directory:
 ```bash
 sudo apt update
 sudo apt install -y caddy git curl ca-certificates
+
+# LibreOffice renders the first-page previews for PDF, PPTX and DOCX materials.
+sudo apt install -y libreoffice-writer libreoffice-impress
 
 # uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -237,7 +250,8 @@ The detailed PC fallback spec is
 
 The same hostname can point at a laptop:
 
-1. Install Caddy, Node, `uv` and `cloudflared` locally.
+1. Install Caddy, Node, `uv`, `cloudflared` and LibreOffice (`brew install --cask libreoffice`)
+   locally.
 2. Run the API on `127.0.0.1:8000`, the web build behind Caddy on `127.0.0.1:8080`.
 3. Copy the same tunnel credentials to the laptop and run `cloudflared tunnel run sotto`.
 4. Stop the Oracle connector so only one connector is active.
@@ -276,4 +290,5 @@ Then run the manual checklist in `.scratch/production-deploy/spec.md`.
 | Cloudflare shows 1033/tunnel error | `systemctl status cloudflared`; `cloudflared tunnel info sotto`. |
 | Access loops or denies everyone | Policy email list and Access application hostname. |
 | SPA route returns 404 | Caddy `try_files {path} /index.html` is present. |
+| Material previews are missing | `soffice --version` works for the `sotto` user; `libreoffice-writer` and `libreoffice-impress` are installed; `journalctl -u sotto-api` shows preview conversion warnings. Uploads still work without previews. |
 | High Gemini fallback rate | `journalctl -u sotto-api` shows `llm fallback` and selected models. |
