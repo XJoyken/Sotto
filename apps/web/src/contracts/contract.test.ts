@@ -18,6 +18,7 @@ const expectedClientTypes = [
 const expectedServerTypes = [
   "answer.delta",
   "answer.done",
+  "answer.history",
   "answer.started",
   "error",
   "session.ended",
@@ -123,6 +124,21 @@ describe("shared WebSocket contract fixtures", () => {
         type: "session.ended",
         sessionId: "example",
         durationMs: -1,
+      }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({
+        type: "answer.history",
+        answers: [
+          {
+            answerId: "answer-1",
+            question: "Вопрос",
+            status: "pending",
+            text: "Ответ",
+            error: null,
+            createdAt: "2026-01-01T10:00:00Z",
+          },
+        ],
       }).success,
     ).toBe(false)
   })

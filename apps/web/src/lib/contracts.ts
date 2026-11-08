@@ -91,6 +91,20 @@ export const answerDoneEventSchema = z.strictObject({
   text: z.string(),
 })
 
+export const answerRecordSchema = z.strictObject({
+  answerId: z.string().min(1),
+  question: z.string(),
+  status: z.enum(["done", "error"]),
+  text: z.string().nullable(),
+  error: z.string().nullable(),
+  createdAt: isoDateTimeSchema,
+})
+
+export const answerHistoryEventSchema = z.strictObject({
+  type: z.literal("answer.history"),
+  answers: z.array(answerRecordSchema),
+})
+
 export const errorEventSchema = z.strictObject({
   type: z.literal("error"),
   code: errorCodeSchema,
@@ -121,6 +135,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   answerStartedEventSchema,
   answerDeltaEventSchema,
   answerDoneEventSchema,
+  answerHistoryEventSchema,
   errorEventSchema,
   sessionEndedEventSchema,
 ])
@@ -131,4 +146,6 @@ export type ServerEvent = z.infer<typeof serverEventSchema>
 export type SessionStartedEvent = z.infer<typeof sessionStartedEventSchema>
 export type SessionPausedEvent = z.infer<typeof sessionPausedEventSchema>
 export type SessionEndedEvent = z.infer<typeof sessionEndedEventSchema>
+export type AnswerHistoryEvent = z.infer<typeof answerHistoryEventSchema>
+export type AnswerRecord = z.infer<typeof answerRecordSchema>
 export type ErrorEvent = z.infer<typeof errorEventSchema>

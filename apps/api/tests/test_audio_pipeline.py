@@ -22,6 +22,7 @@ from app.config import Settings
 from app.events import (
     AnswerDeltaEvent,
     AnswerDoneEvent,
+    AnswerHistoryEvent,
     AnswerStartedEvent,
     ErrorEvent,
     ServerEvent,
@@ -418,9 +419,12 @@ def test_restore_continues_transcript_timestamps_after_the_last_final() -> None:
 
         socket.send_json({"type": "session.restore", "sessionId": session_id})
         restored = receive_event(socket)
+        history = receive_event(socket)
         replayed = receive_event(socket)
         assert isinstance(restored, SessionStartedEvent)
         assert restored.restored is True
+        assert isinstance(history, AnswerHistoryEvent)
+        assert history.answers == []
         assert isinstance(replayed, TranscriptFinalEvent)
         assert replayed.segment_id == first_final.segment_id
 

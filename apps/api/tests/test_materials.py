@@ -17,6 +17,7 @@ from starlette.testclient import WebSocketTestSession
 
 from app.events import (
     AnswerDoneEvent,
+    AnswerHistoryEvent,
     SessionPausedEvent,
     SessionStartedEvent,
     server_event_adapter,
@@ -328,6 +329,8 @@ def test_upload_and_delete_work_before_during_and_after_recording() -> None:
             socket.send_json({"type": "session.restore", "sessionId": session.session_id})
             restored = server_event_adapter.validate_python(socket.receive_json())
             assert isinstance(restored, SessionStartedEvent)
+            history = server_event_adapter.validate_python(socket.receive_json())
+            assert isinstance(history, AnswerHistoryEvent)
 
             during = upload(client, session.session_id, "during.txt", b"during")
             assert during.status_code == 200
