@@ -124,6 +124,13 @@ def test_system_instruction_requires_brief_answers_and_no_invented_slides() -> N
     assert "НЕТ ДАННЫХ ЛЕКЦИИ:" in SYSTEM_INSTRUCTION
 
 
+def test_system_instruction_requires_answering_the_question_instead_of_summarizing() -> None:
+    assert "найди сам вопрос" in SYSTEM_INSTRUCTION
+    assert "ответь именно на него" in SYSTEM_INSTRUCTION
+    assert "не пересказывай" in SYSTEM_INSTRUCTION
+    assert "не пиши конспект" in SYSTEM_INSTRUCTION
+
+
 def test_rate_limit_error_is_wrapped_in_rate_limited() -> None:
     models = FakeModels(
         error=errors.ClientError(

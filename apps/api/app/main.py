@@ -492,7 +492,7 @@ def create_app(
                     session_manager.touch(session_id)
                     question = (event.question or "").strip()
                     if not question:
-                        question = session.transcript.last_final_text() or ""
+                        question = session.transcript.last_sentences() or ""
                     if not question:
                         await sink.send(
                             _error(
