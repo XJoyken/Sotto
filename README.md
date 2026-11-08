@@ -57,12 +57,12 @@ browser talks to a single origin (no CORS or mixed content). The home page reque
 `/api/health` and shows the API status and version returned by the real endpoint. On load it
 opens `/ws` and creates an in-memory lecture session without touching the microphone, so
 materials and questions are available before recording starts. The session id is kept in
-`localStorage`; after a reload the page resumes the same session, replays the final transcript
+`localStorage`; after a reload the page restores the same session, replays the final transcript
 lines, restores the material list and lecture context, and shows when the session started.
 Context edits in the ready or paused state are sent to the session immediately, and a changed
-context is flushed before recording resumes. “Слушать лекцию” asks for
+context is flushed before recording starts again. “Слушать лекцию” asks for
 microphone permission and streams 16 kHz mono PCM16 frames, “Остановить” pauses recording while
-keeping the workspace, and “Сбросить сессию” asks for confirmation before starting a new lecture.
+keeping the lecture data, and “Сбросить сессию” asks for confirmation before starting a new lecture.
 If the saved session has expired, the client silently starts a fresh one.
 Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the ASR provider
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
@@ -286,7 +286,7 @@ laptop awake for the duration of the lecture.
 | `ASR_PROVIDER=groq` or `LLM_PROVIDER=gemini` stops the API at startup | The error names the missing variable (`GROQ_API_KEY` or `GEMINI_API_KEY`). Add it to `.env` or the environment. |
 | `rate_limited` / `llm_failed` during a long lecture | Groq and Gemini free tiers have rate limits. The session keeps running; wait a little and ask again, or reduce concurrent users. |
 | Recording stops when the screen locks or the tab is hidden | Keep the tab active and the screen on. The Wake Lock warning appears when the browser cannot hold the screen. |
-| “Соединение потеряно” | The API or tunnel went away. Press “Начать заново”; automatic reconnect is out of scope for the skeleton. |
+| “Соединение потеряно” | The API or tunnel went away. Press “Подключиться снова”; the server keeps the session for an hour and the client restores it by the saved id. |
 | API status is unavailable | Make sure `npm run dev` is running and `/api/health` responds on port 8000. |
 
 ## Walking skeleton Definition of Done
@@ -363,7 +363,7 @@ below. Every JSON event has a `type` field; both sides validate events against t
   both schemas fails CI.
 
 Client events currently handled: `session.start` (optional `context`, at most 4000 characters),
-`session.stop`, `session.resume` (`sessionId`), `session.reset`, `session.context` (updated
+`session.stop`, `session.restore` (`sessionId`), `session.reset`, `session.context` (updated
 lecture `context`, at most 4000 characters), and `answer.request` (optional
 `question`). Server events defined by the contract: `session.started` (with `context` and
 `restored`), `session.paused`, `transcript.partial`, `transcript.final`, `answer.started`,
@@ -375,22 +375,22 @@ Session behavior:
   `sessionId`, ISO 8601 `startedAt`, the lecture `context` and `restored: false`.
 - `session.stop` pauses recording: it finalizes the current phrase, stops the audio pipeline and
   returns `session.paused`. The transcript, materials and connection stay alive.
-- `session.resume` attaches to an existing session by id, returns `session.started` with
+- `session.restore` attaches to an existing session by id, returns `session.started` with
   `restored: true` and replays every final phrase as `transcript.final`. An unknown or idle-expired
   session returns the recoverable `session_not_found` error.
 - `session.reset` ends the current session with `session.ended` and starts a fresh one with
   `session.started`.
 - `session.context` replaces the lecture context of the current session, so context typed before
-  recording or edited while paused reaches the next answer. An update before a session exists
-  returns `invalid_event`.
-- Invalid JSON, unknown event types, a context longer than 4000 characters, and lifecycle events
-  before a session exists return an `error` (`invalid_event`) and keep the socket open.
+  recording or edited while paused reaches the next answer. An update before a session is attached
+  returns the recoverable `session_not_found` error.
+- Invalid JSON, unknown event types, a context longer than 4000 characters, and most lifecycle
+  events before a session exists return an `error` (`invalid_event`) and keep the socket open.
 - Closing the socket pauses the session instead of removing it.
 - The maximum session duration is 4 hours: the server sends `session_limit`, then `session.ended`,
-  and clears the session, including when a client tries to resume an expired session. The clock
+  and clears the session, including when a client tries to restore an expired session. The clock
   and limits are injectable, so tests advance time instead of waiting.
 - A background sweeper removes sessions idle for 1 hour. Audio frames, questions, material uploads
-  and deletes, pauses and resumes extend the idle deadline. Tests use a controlled clock and a
+  and deletes, pauses and restores extend the idle deadline. Tests use a controlled clock and a
   short sweeper interval.
 
 The browser talks to the same origin: Vite proxies `/ws` (with WebSocket support) to the API. The
@@ -412,7 +412,8 @@ same interface.
 - Only one answer runs per session. A second request while streaming returns
   `answer_in_progress` and leaves the first answer untouched.
 - An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and
-  offers a retry. Stopping the session or losing the socket cancels an in-flight answer.
+  offers a retry. Pausing recording or restoring the session leaves an in-flight answer running;
+  reset and a lost socket cancel it.
 - The answer card supports copy and close, and announces updates through `aria-live`.
 - If the model lacks lecture data, it starts its answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips
   the marker and shows an “Общий ответ” badge; copying uses the clean text.
@@ -427,17 +428,24 @@ same interface.
 - `POST /api/materials` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
   The legacy `/api/slides` path stays as a hidden alias for pages loaded before the rename.
 - `GET /api/materials` lists the current files with `X-Session-Id`, so a restored session can rebuild
-  its materials without re-uploading. Each file reports `kind`, `mime`, `size` and parsed `chars`.
+  its materials without re-uploading. Each file reports `kind`, `mime`, `size`, parsed `chars` and
+  whether a preview exists.
+- `GET /api/materials/{fileId}/preview` returns the card preview: the image itself for a photo or
+  the PNG of the first PDF, PPTX or DOCX page rendered at upload.
+- `GET /api/materials/{fileId}/content` returns the original file body with an inline
+  `Content-Disposition`, so a PDF opens from the session without touching disk.
 - `DELETE /api/materials/{fileId}` removes a file.
-- Supported formats: PDF, PPTX, DOCX, TXT and MD slides, plus JPEG, PNG, WebP and GIF board photos;
-  up to 50 MB per file, 10 files and 150 MB per session.
-- Slide text is parsed in memory, capped at 100k characters per file and 200k per session, and
-  included in the LLM prompt under “Слайды лекции”. Photos are stored as image bytes and are not
-  parsed into text.
+- The `/api/slides` paths stay as hidden aliases for list, upload, preview, content and delete.
+- Supported formats: PDF, PPTX, DOCX, TXT and MD documents, plus JPEG, PNG, WebP and GIF board
+  photos; up to 50 MB per file, 10 files and 150 MB per session.
+- Text material content is parsed in memory, capped at 100k characters per file and 200k per
+  session, and included in the LLM prompt under “Слайды лекции”. Photos are stored as image bytes
+  and are not parsed into text.
 - The browser downscales a photo to 1920px on the long side, re-encodes it as JPEG at quality 0.85
   and keeps only the first frame of a GIF before upload.
-- Files never touch disk and live with the session: a pause or disconnect keeps them, while reset or
-  an hour of inactivity removes them.
+- Materials are never stored on disk and live with the session: a pause or disconnect keeps them,
+  while reset or an hour of inactivity removes them. Preview conversion writes a temporary file
+  that exists for seconds and is deleted immediately, including when conversion fails.
 
 ## CI
 

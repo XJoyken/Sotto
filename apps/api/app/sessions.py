@@ -33,7 +33,6 @@ class Session:
     context: str | None
     started_at: datetime
     last_activity_at: datetime
-    recording: bool = False
     transcript: SessionTranscript = field(default_factory=SessionTranscript)
     materials: SessionMaterials = field(default_factory=SessionMaterials)
 
@@ -69,7 +68,6 @@ class SessionManager:
             context=context,
             started_at=now,
             last_activity_at=now,
-            recording=True,
             materials=SessionMaterials(preview_converter=self._preview_converter),
         )
         self._sessions[session.session_id] = session

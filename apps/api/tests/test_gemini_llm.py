@@ -242,13 +242,13 @@ def test_transport_read_error_is_wrapped_in_unavailable() -> None:
         collect(adapter)
 
 
-def test_slides_are_kept_outside_the_4000_character_lecture_limit() -> None:
-    slides = "Слайд про обучение с учителем. " * 20
-    context = "x" * 5000 + "\n\nСлайды лекции:\n" + slides
+def test_material_text_is_kept_outside_the_4000_character_lecture_limit() -> None:
+    materials_text = "Слайд про обучение с учителем. " * 20
+    context = "x" * 5000 + "\n\nСлайды лекции:\n" + materials_text
 
     prompt = build_prompt("Вопрос?", context, "стенограмма")
 
     assert "x" * 4000 in prompt
     assert "x" * 4001 not in prompt
     assert "Слайды лекции:" in prompt
-    assert slides.strip() in prompt
+    assert materials_text.strip() in prompt

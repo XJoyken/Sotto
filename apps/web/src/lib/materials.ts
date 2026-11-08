@@ -33,7 +33,7 @@ export const MATERIAL_ACCEPT = [
   ".gif",
 ].join(",")
 
-const SLIDE_EXTENSIONS = new Set([".pdf", ".pptx", ".docx", ".txt", ".md"])
+const MATERIAL_DOCUMENT_EXTENSIONS = new Set([".pdf", ".pptx", ".docx", ".txt", ".md"])
 const PHOTO_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"])
 
 export class MaterialPreparationError extends Error {
@@ -70,7 +70,7 @@ export function isPhotoFile(file: File): boolean {
 
 export function isSupportedMaterialFile(file: File): boolean {
   const extension = extensionOf(file.name)
-  return SLIDE_EXTENSIONS.has(extension) || PHOTO_EXTENSIONS.has(extension)
+  return MATERIAL_DOCUMENT_EXTENSIONS.has(extension) || PHOTO_EXTENSIONS.has(extension)
 }
 
 function photoName(name: string): string {

@@ -1,4 +1,4 @@
 {
-  "type": "session.resume",
+  "type": "session.restore",
   "sessionId": "session-example-1"
 }

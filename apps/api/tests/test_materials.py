@@ -100,7 +100,7 @@ def upload(
     )
 
 
-def test_all_supported_slide_formats_are_parsed() -> None:
+def test_all_supported_document_materials_are_parsed() -> None:
     materials = SessionMaterials(preview_converter=FakePreviewConverter())
 
     cases = [
@@ -141,6 +141,17 @@ def test_photo_formats_are_stored_without_text() -> None:
         assert stored.text == ""
 
     assert materials.prompt_excerpt() == ""
+
+
+def test_material_store_finds_documents_and_photos_by_id() -> None:
+    materials = SessionMaterials(preview_converter=FakePreviewConverter())
+    document = materials.add("notes.txt", b"Lecture notes")
+    photo = materials.add("board.png", PNG_BYTES)
+
+    assert materials.get(document.file_id) is document
+    assert materials.get(photo.file_id) is photo
+    assert materials.get("missing") is None
+    assert materials.photos == (photo,)
 
 
 def test_unsupported_extension_is_rejected() -> None:
@@ -185,7 +196,7 @@ def test_prompt_excerpt_truncates_and_labels_files() -> None:
 
     assert "Файл: one.txt" in excerpt
     assert "Файл: two.txt" in excerpt
-    assert "текст слайдов обрезан" in excerpt
+    assert "текст материалов обрезан" in excerpt
     assert "Файл: two.txt\nno" in excerpt
 
 
@@ -314,9 +325,9 @@ def test_upload_and_delete_work_before_during_and_after_recording() -> None:
         assert before.status_code == 200
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json({"type": "session.resume", "sessionId": session.session_id})
-            resumed = server_event_adapter.validate_python(socket.receive_json())
-            assert isinstance(resumed, SessionStartedEvent)
+            socket.send_json({"type": "session.restore", "sessionId": session.session_id})
+            restored = server_event_adapter.validate_python(socket.receive_json())
+            assert isinstance(restored, SessionStartedEvent)
 
             during = upload(client, session.session_id, "during.txt", b"during")
             assert during.status_code == 200
@@ -338,7 +349,7 @@ def test_upload_and_delete_work_before_during_and_after_recording() -> None:
     assert names == ["during.txt", "after.txt"]
 
 
-def test_slide_text_reaches_the_llm_prompt() -> None:
+def test_material_text_reaches_the_llm_prompt() -> None:
     llm = FakeLLM()
     with websocket_session(llm) as (client, socket, session_id):
         response = upload(
@@ -470,7 +481,7 @@ def test_materials_survive_pause_and_reset_clears_them() -> None:
         assert new_session.json()["files"] == []
 
 
-def test_materials_list_after_resume_includes_photo_metadata() -> None:
+def test_materials_list_after_restore_includes_photo_metadata() -> None:
     llm = FakeLLM()
     with websocket_session(llm) as (client, socket, session_id):
         assert upload(client, session_id, "board.webp", WEBP_BYTES).status_code == 200
@@ -481,10 +492,10 @@ def test_materials_list_after_resume_includes_photo_metadata() -> None:
             SessionPausedEvent,
         )
 
-        socket.send_json({"type": "session.resume", "sessionId": session_id})
-        resumed = server_event_adapter.validate_python(socket.receive_json())
-        assert isinstance(resumed, SessionStartedEvent)
-        assert resumed.restored is True
+        socket.send_json({"type": "session.restore", "sessionId": session_id})
+        restored = server_event_adapter.validate_python(socket.receive_json())
+        assert isinstance(restored, SessionStartedEvent)
+        assert restored.restored is True
 
         listed = client.get(
             "/api/materials",

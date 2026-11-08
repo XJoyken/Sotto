@@ -11,7 +11,7 @@ const expectedClientTypes = [
   "answer.request",
   "session.context",
   "session.reset",
-  "session.resume",
+  "session.restore",
   "session.start",
   "session.stop",
 ]
@@ -78,9 +78,9 @@ describe("shared WebSocket contract fixtures", () => {
       clientEventSchema.safeParse({ type: "session.start", unexpected: true }).success,
     ).toBe(false)
     expect(
-      clientEventSchema.safeParse({ type: "session.resume", sessionId: "" }).success,
+      clientEventSchema.safeParse({ type: "session.restore", sessionId: "" }).success,
     ).toBe(false)
-    expect(clientEventSchema.safeParse({ type: "session.resume" }).success).toBe(false)
+    expect(clientEventSchema.safeParse({ type: "session.restore" }).success).toBe(false)
     expect(
       clientEventSchema.safeParse({ type: "session.reset", unexpected: true }).success,
     ).toBe(false)

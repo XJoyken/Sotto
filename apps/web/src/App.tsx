@@ -19,6 +19,7 @@ import { MaterialCard } from "@/components/material-card"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
+import { responseError } from "@/lib/http"
 import {
   MATERIAL_ACCEPT,
   MAX_MATERIAL_FILES,
@@ -177,15 +178,6 @@ function formatTimestamp(milliseconds: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
 }
 
-async function responseError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: string }
-    return body.detail ?? `Ошибка загрузки (${response.status})`
-  } catch {
-    return `Ошибка загрузки (${response.status})`
-  }
-}
-
 function upsertTranscriptEntry(
   entries: TranscriptEntry[],
   entry: TranscriptEntry,
@@ -322,12 +314,11 @@ export function App({
   const attachSession = useCallback(() => {
     const stored = storedSessionIdRef.current
     if (stored !== null && stored !== "") {
-      sendContextUpdate(contextRef.current)
-      client.send({ type: "session.resume", sessionId: stored })
+      client.send({ type: "session.restore", sessionId: stored })
       return
     }
     sendStart()
-  }, [client, sendContextUpdate, sendStart])
+  }, [client, sendStart])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -443,6 +434,12 @@ export function App({
       switch (event.type) {
         case "session.started": {
           const previousSessionId = sessionIdRef.current
+          const serverContext = event.context ?? ""
+          const pendingContext = contextRef.current.trim()
+          const hasPendingContext =
+            event.restored &&
+            pendingContext !== syncedContextRef.current &&
+            pendingContext !== serverContext
           sessionIdRef.current = event.sessionId
           storedSessionIdRef.current = event.sessionId
           storeSessionId(event.sessionId)
@@ -452,11 +449,19 @@ export function App({
           setBrowserNotice(null)
           setWakeLockWarning(null)
           setResetConfirmOpen(false)
-          setContext(event.context ?? "")
-          contextRef.current = event.context ?? ""
-          syncedContextRef.current = event.context ?? ""
+          setContext(hasPendingContext ? pendingContext : serverContext)
+          contextRef.current = hasPendingContext ? pendingContext : serverContext
+          syncedContextRef.current = serverContext
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
+          setAnswer((previous) =>
+            previous?.status === "streaming"
+              ? { ...previous, status: "done" }
+              : previous,
+          )
+          if (hasPendingContext) {
+            sendContextUpdate(pendingContext)
+          }
 
           if (event.restored) {
             if (showRestoreHintRef.current) {
@@ -538,6 +543,13 @@ export function App({
           updatePhase("paused")
           setWakeLockWarning(null)
           setMicrophone("off")
+          answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
+          setAnswer((previous) =>
+            previous?.status === "streaming"
+              ? { ...previous, status: "done" }
+              : previous,
+          )
           break
         case "session.ended":
           if (
@@ -612,10 +624,7 @@ export function App({
                     errorMessage: event.message,
                   },
             )
-          } else if (
-            event.code === "session_not_found" ||
-            event.message === "Сначала начните сессию."
-          ) {
+          } else if (event.code === "session_not_found") {
             recoverMissingSession()
           } else {
             setErrorMessage(event.message)
@@ -639,6 +648,7 @@ export function App({
     client,
     loadSessionMaterials,
     recoverMissingSession,
+    sendContextUpdate,
     stopCapture,
     updatePhase,
   ])
@@ -826,7 +836,7 @@ export function App({
           body: file,
         })
         if (!response.ok) {
-          throw new Error(await responseError(response))
+          throw new Error(await responseError(response, "Ошибка загрузки"))
         }
         const payload = (await response.json()) as MaterialsResponse
         if (Array.isArray(payload.files)) {
@@ -899,7 +909,7 @@ export function App({
         headers: { "X-Session-Id": currentSessionId },
       })
       if (!response.ok) {
-        throw new Error(await responseError(response))
+        throw new Error(await responseError(response, "Ошибка загрузки"))
       }
       const payload = (await response.json()) as MaterialsResponse
       if (Array.isArray(payload.files)) {
@@ -975,9 +985,8 @@ export function App({
       showRestoreHintRef.current = false
       updatePhase("connecting")
       try {
-        sendContextUpdate(contextRef.current)
         client.send({
-          type: "session.resume",
+          type: "session.restore",
           sessionId: storedSessionIdRef.current,
         })
       } catch {

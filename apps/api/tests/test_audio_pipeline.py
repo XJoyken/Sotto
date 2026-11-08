@@ -406,7 +406,7 @@ def test_session_stop_finalizes_current_speech_before_session_paused() -> None:
     assert events[-2] is finals[0]
 
 
-def test_resume_continues_transcript_timestamps_after_the_last_final() -> None:
+def test_restore_continues_transcript_timestamps_after_the_last_final() -> None:
     asr = FakeASR(texts=["Первая фраза.", "Вторая фраза."])
     with audio_session(asr=asr) as (_, socket, session_id):
         send_audio(socket, pcm16_tone(300))
@@ -416,11 +416,11 @@ def test_resume_continues_transcript_timestamps_after_the_last_final() -> None:
             event for event in paused_events if isinstance(event, TranscriptFinalEvent)
         )
 
-        socket.send_json({"type": "session.resume", "sessionId": session_id})
-        resumed = receive_event(socket)
+        socket.send_json({"type": "session.restore", "sessionId": session_id})
+        restored = receive_event(socket)
         replayed = receive_event(socket)
-        assert isinstance(resumed, SessionStartedEvent)
-        assert resumed.restored is True
+        assert isinstance(restored, SessionStartedEvent)
+        assert restored.restored is True
         assert isinstance(replayed, TranscriptFinalEvent)
         assert replayed.segment_id == first_final.segment_id
 
