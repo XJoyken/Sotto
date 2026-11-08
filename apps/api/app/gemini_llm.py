@@ -9,7 +9,7 @@ from google.genai import types
 from app.llm import LLMError
 
 MAX_LECTURE_CONTEXT_CHARS = 4000
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash"
 
 SYSTEM_INSTRUCTION = (
     "Ты — ассистент на лекции. Отвечай кратко, в 3–6 предложениях, на языке вопроса. "
@@ -81,6 +81,7 @@ class GeminiLLM:
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
                     temperature=0.3,
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
                 ),
             )
             async for chunk in stream:

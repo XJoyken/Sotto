@@ -674,3 +674,24 @@ def test_log_transcript_flag_logs_asr_text_only_when_enabled(
     ]
     assert transcript_logs
     assert "Текст для отладки." in transcript_logs[0]
+
+
+def test_short_tail_after_the_overlap_is_not_sent_to_asr() -> None:
+    asr = FakeASR(texts=["Основная фраза.", "Лишний хвост."])
+    config = AudioConfig(
+        vad_window_ms=32,
+        pre_roll_ms=0,
+        hangover_ms=32,
+        min_speech_ms=250,
+        segment_pause_ms=512,
+        chunk_ms=200,
+        overlap_ms=50,
+    )
+    with audio_session(asr=asr, config=config) as (_, socket, _):
+        send_audio(socket, pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
+    assert len(asr.calls) == 1
+    assert finals[0].text == "Основная фраза."

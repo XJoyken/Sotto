@@ -107,7 +107,7 @@ gitignored; only `.env.example` is committed.
 | `GROQ_TIMEOUT_SECONDS` | `60` | Timeout for one transcription request. |
 | `LLM_PROVIDER` | `fake` | `fake` for offline tests, `gemini` for real answers. |
 | `GEMINI_API_KEY` | — | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model used for answers. |
+| `GEMINI_MODEL` | `gemini-3.5-flash` | Gemini model used for answers. |
 | `GEMINI_TIMEOUT_SECONDS` | `60` | Timeout for one Gemini request. |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed for CORS and `/ws`. |
 | `LOG_LEVEL` | `INFO` | Root log level (`DEBUG`, `INFO`, `WARNING`, …). |
@@ -162,11 +162,11 @@ LLM_PROVIDER=gemini GEMINI_API_KEY=your-key npm run dev
 ```
 
 Selecting `LLM_PROVIDER=gemini` without `GEMINI_API_KEY` stops the API at startup with a message
-that names the missing variable. The adapter uses the official `google-genai` SDK, streams
-`answer.delta` events without changing the WebSocket contract, and asks for a 3–6 sentence answer
-in the question language based first on the lecture context and transcript. Rate limits, timeouts
-and 5xx responses become recoverable `llm_failed` errors; the answer card keeps the partial text
-and offers a retry.
+that names the missing variable. The adapter uses `gemini-3.5-flash` by default, disables Gemini
+thinking for a fast first token, streams `answer.delta` events without changing the WebSocket
+contract, and asks for a 3–6 sentence answer in the question language based first on the lecture
+context and transcript. Rate limits, timeouts and 5xx responses become recoverable `llm_failed`
+errors; the answer card keeps the partial text and offers a retry.
 
 Answer logs include the time to the first token, total response time, character count, provider
 and model. The answer text is not logged.

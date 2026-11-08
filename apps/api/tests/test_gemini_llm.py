@@ -99,6 +99,8 @@ def test_streams_chunks_and_sends_prompt_configuration() -> None:
     config = call["config"]
     assert config.system_instruction == SYSTEM_INSTRUCTION
     assert config.temperature == 0.3
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_budget == 0
 
 
 def test_prompt_marks_empty_context_and_transcript() -> None:

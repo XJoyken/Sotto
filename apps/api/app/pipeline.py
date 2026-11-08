@@ -265,7 +265,7 @@ class AudioPipeline:
             should_flush = (
                 len(self._pending) > 0
                 if self._chunks_emitted == 0
-                else len(self._pending) > self._overlap_bytes
+                else len(self._pending) > self._overlap_bytes + self._min_speech_samples * 2
             )
             if should_flush:
                 start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
