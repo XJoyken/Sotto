@@ -594,3 +594,31 @@ def test_llm_error_is_recoverable_and_the_session_stays_active() -> None:
     assert error.recoverable is True
     assert isinstance(events[-1], SessionEndedEvent)
     assert len(llm.calls) == 1
+
+
+def test_answer_logs_timings_and_characters_but_not_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    llm = FakeLLM(deltas=["Секретный ", "ответ."])
+    with (
+        caplog.at_level(logging.INFO, logger="app.main"),
+        audio_session(llm=llm) as (_, socket, _),
+    ):
+        socket.send_json({"type": "answer.request", "question": "Вопрос"})
+        receive_until_answer_done(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    logs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.main" and record.getMessage().startswith("answer stream")
+    ]
+    assert logs
+    line = logs[0]
+    assert "first_token_ms=" in line
+    assert "total_ms=" in line
+    assert "chars=" in line
+    assert "provider=fake" in line
+    assert "model=fake-llm" in line
+    assert "Секретный" not in line

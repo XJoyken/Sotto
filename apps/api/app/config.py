@@ -7,7 +7,9 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.asr import ASRProvider, FakeASR
+from app.gemini_llm import GeminiLLM
 from app.groq_asr import GroqASR
+from app.llm import FakeLLM, LLMProvider
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -26,6 +28,11 @@ class Settings(BaseSettings):
     groq_model: str = "whisper-large-v3-turbo"
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_timeout_seconds: float = 60.0
+
+    llm_provider: Literal["fake", "gemini"] = "fake"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = 60.0
 
 
 def build_asr_provider(settings: Settings) -> ASRProvider:
@@ -46,4 +53,24 @@ def build_asr_provider(settings: Settings) -> ASRProvider:
         model=settings.groq_model,
         base_url=settings.groq_base_url,
         timeout_seconds=settings.groq_timeout_seconds,
+    )
+
+
+def build_llm_provider(settings: Settings) -> LLMProvider:
+    """Resolve the configured answer provider, failing early on missing credentials."""
+
+    if settings.llm_provider == "fake":
+        return FakeLLM()
+
+    api_key = settings.gemini_api_key.get_secret_value().strip() if settings.gemini_api_key else ""
+    if not api_key:
+        raise RuntimeError(
+            "LLM_PROVIDER=gemini requires GEMINI_API_KEY. "
+            "Set GEMINI_API_KEY in the environment or in the repository .env file."
+        )
+
+    return GeminiLLM(
+        api_key=api_key,
+        model=settings.gemini_model,
+        timeout_seconds=settings.gemini_timeout_seconds,
     )

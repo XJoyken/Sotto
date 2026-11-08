@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from time import perf_counter
 from uuid import uuid4
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -13,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 from app import __version__
 from app.asr import ASRProvider
 from app.audio import AudioConfig, SileroVAD
-from app.config import Settings, build_asr_provider
+from app.config import Settings, build_asr_provider, build_llm_provider
 from app.events import (
     MAX_CONTEXT_CHARS,
     AnswerDeltaEvent,
@@ -30,7 +31,7 @@ from app.events import (
     SessionStopEvent,
     client_event_adapter,
 )
-from app.llm import FakeLLM, LLMProvider
+from app.llm import LLMProvider
 from app.pipeline import AudioPipeline, VADFactory
 from app.sessions import Clock, SessionLimits, SessionManager, SystemClock
 from app.transcript import SessionTranscript
@@ -74,7 +75,9 @@ def create_app(
     resolved_asr = (
         asr_provider if asr_provider is not None else build_asr_provider(resolved_settings)
     )
-    resolved_llm = llm_provider if llm_provider is not None else FakeLLM()
+    resolved_llm = (
+        llm_provider if llm_provider is not None else build_llm_provider(resolved_settings)
+    )
     resolved_audio_config = audio_config if audio_config is not None else AudioConfig()
     session_manager = SessionManager(clock=resolved_clock, limits=limits)
 
@@ -360,6 +363,8 @@ async def _stream_llm_answer(
         )
     )
 
+    started = perf_counter()
+    first_token_ms: float | None = None
     parts: list[str] = []
     try:
         async for delta in provider.stream_answer(
@@ -369,6 +374,8 @@ async def _stream_llm_answer(
         ):
             if not delta:
                 continue
+            if first_token_ms is None:
+                first_token_ms = (perf_counter() - started) * 1000
             parts.append(delta)
             await sink.send(
                 AnswerDeltaEvent(
@@ -379,11 +386,15 @@ async def _stream_llm_answer(
             )
     except Exception:
         logger.exception(
-            "llm failed session=%s answer=%s provider=%s model=%s",
+            "llm failed session=%s answer=%s provider=%s model=%s "
+            "first_token_ms=%.1f total_ms=%.1f chars=%d",
             session_id,
             answer_id,
             provider.provider_name,
             provider.model,
+            first_token_ms if first_token_ms is not None else -1.0,
+            (perf_counter() - started) * 1000,
+            sum(len(part) for part in parts),
         )
         await sink.send(
             _error(
@@ -396,11 +407,14 @@ async def _stream_llm_answer(
 
     text = "".join(parts)
     logger.info(
-        "answer done session=%s answer=%s provider=%s model=%s chars=%d",
+        "answer stream session=%s answer=%s provider=%s model=%s "
+        "first_token_ms=%.1f total_ms=%.1f chars=%d",
         session_id,
         answer_id,
         provider.provider_name,
         provider.model,
+        first_token_ms if first_token_ms is not None else -1.0,
+        (perf_counter() - started) * 1000,
         len(text),
     )
     await sink.send(
