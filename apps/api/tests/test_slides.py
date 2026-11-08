@@ -228,9 +228,7 @@ def test_slides_are_gone_after_session_end() -> None:
             if event.type == "session.ended":
                 break
 
-        response = client.delete(
-            "/api/slides/anything", headers={"X-Session-Id": session_id}
-        )
+        response = client.delete("/api/slides/anything", headers={"X-Session-Id": session_id})
 
     assert response.status_code == 404
 
