@@ -361,6 +361,43 @@ def test_photos_do_not_reach_the_llm_prompt() -> None:
     assert "board.png" not in llm.calls[0].lecture_context
 
 
+def test_every_photo_reaches_each_answer_request_as_an_image() -> None:
+    llm = FakeLLM()
+    with websocket_session(llm) as (client, socket, session_id):
+        assert upload(client, session_id, "board.jpg", JPEG_BYTES).status_code == 200
+        assert upload(client, session_id, "notes.txt", "Текст слайда".encode()).status_code == 200
+        assert upload(client, session_id, "board.png", PNG_BYTES).status_code == 200
+
+        for question in ("Что на доске?", "Что ещё на доске?"):
+            socket.send_json({"type": "answer.request", "question": question})
+            while True:
+                event = server_event_adapter.validate_python(socket.receive_json())
+                if isinstance(event, AnswerDoneEvent):
+                    break
+
+    assert len(llm.calls) == 2
+    expected = [
+        ("image/jpeg", JPEG_BYTES),
+        ("image/png", PNG_BYTES),
+    ]
+    for call in llm.calls:
+        assert [(image.mime, image.data) for image in call.images] == expected
+
+
+def test_answer_request_without_photos_sends_no_images() -> None:
+    llm = FakeLLM()
+    with websocket_session(llm) as (client, socket, session_id):
+        assert upload(client, session_id, "notes.txt", "Текст слайда".encode()).status_code == 200
+
+        socket.send_json({"type": "answer.request", "question": "Что такое лекция?"})
+        while True:
+            event = server_event_adapter.validate_python(socket.receive_json())
+            if isinstance(event, AnswerDoneEvent):
+                break
+
+    assert llm.calls[0].images == ()
+
+
 def test_upload_does_not_create_files_on_disk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

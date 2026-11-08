@@ -6,7 +6,7 @@ WebSocket contract: binary PCM frames in, transcript events out.
 
 import logging
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,7 +32,7 @@ from app.events import (
     server_event_adapter,
 )
 from app.fallback import FallbackLLM
-from app.llm import FakeLLM, LLMError, LLMProvider, LLMRateLimited, LLMUnavailable
+from app.llm import FakeLLM, LLMError, LLMImage, LLMProvider, LLMRateLimited, LLMUnavailable
 from app.main import create_app
 
 
@@ -54,6 +54,7 @@ class PartialLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]:
         return self._stream()
 

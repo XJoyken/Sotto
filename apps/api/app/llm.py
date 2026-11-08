@@ -19,10 +19,19 @@ class LLMUnavailable(LLMError):
 
 
 @dataclass(frozen=True)
+class LLMImage:
+    """A photo attached to an answer request as model-readable image bytes."""
+
+    data: bytes
+    mime: str
+
+
+@dataclass(frozen=True)
 class LLMCall:
     question: str
     lecture_context: str
     transcript_excerpt: str
+    images: tuple[LLMImage, ...] = ()
 
 
 class LLMProvider(Protocol):
@@ -35,6 +44,7 @@ class LLMProvider(Protocol):
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]: ...
 
     async def aclose(self) -> None: ...
@@ -74,12 +84,14 @@ class FakeLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]:
         self.calls.append(
             LLMCall(
                 question=question,
                 lecture_context=lecture_context,
                 transcript_excerpt=transcript_excerpt,
+                images=tuple(images),
             )
         )
         return self._stream()

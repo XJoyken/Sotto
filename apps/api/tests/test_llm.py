@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from app.llm import FakeLLM, LLMError
+from app.llm import FakeLLM, LLMError, LLMImage
 
 
 async def collect(stream: AsyncIterator[str]) -> list[str]:
@@ -30,6 +30,26 @@ def test_default_stream_has_several_deltas_that_sum_to_the_answer() -> None:
     assert llm.calls[0].question == "Что такое ML?"
     assert llm.calls[0].lecture_context == "Тема лекции"
     assert llm.calls[0].transcript_excerpt == "[0:00] Вступление"
+    assert llm.calls[0].images == ()
+
+
+def test_images_are_recorded_on_the_call() -> None:
+    llm = FakeLLM()
+    first = LLMImage(data=b"\xff\xd8board", mime="image/jpeg")
+    second = LLMImage(data=b"\x89PNGboard", mime="image/png")
+
+    asyncio.run(
+        collect(
+            llm.stream_answer(
+                question="Что на доске?",
+                lecture_context="",
+                transcript_excerpt="",
+                images=[first, second],
+            )
+        )
+    )
+
+    assert llm.calls[0].images == (first, second)
 
 
 def test_error_is_raised_before_any_delta() -> None:

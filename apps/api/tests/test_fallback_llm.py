@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Sequence
 import pytest
 
 from app.fallback import FallbackLLM, FallbackStream
-from app.llm import LLMError, LLMRateLimited, LLMUnavailable
+from app.llm import LLMError, LLMImage, LLMRateLimited, LLMUnavailable
 
 
 class ScriptedLLM:
@@ -25,6 +25,7 @@ class ScriptedLLM:
         self._error = error
         self.calls = 0
         self.closed = False
+        self.received_images: list[tuple[LLMImage, ...]] = []
 
     def stream_answer(
         self,
@@ -32,8 +33,10 @@ class ScriptedLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]:
         self.calls += 1
+        self.received_images.append(tuple(images))
         return self._stream()
 
     async def _stream(self) -> AsyncIterator[str]:
@@ -46,12 +49,15 @@ class ScriptedLLM:
         self.closed = True
 
 
-def collect(chain: FallbackLLM) -> tuple[list[str], FallbackStream]:
+def collect(
+    chain: FallbackLLM, images: Sequence[LLMImage] = ()
+) -> tuple[list[str], FallbackStream]:
     async def scenario() -> tuple[list[str], FallbackStream]:
         stream = chain.stream_answer(
             question="?",
             lecture_context="",
             transcript_excerpt="",
+            images=images,
         )
         deltas = [delta async for delta in stream]
         return deltas, stream
@@ -85,6 +91,22 @@ def test_rate_limit_falls_back_to_the_next_model() -> None:
     assert fallback.calls == 1
     assert stream.model_used == "fallback"
     assert stream.fallback_count == 1
+
+
+def test_images_are_passed_to_every_attempt_unchanged() -> None:
+    images = (
+        LLMImage(data=b"first-board", mime="image/jpeg"),
+        LLMImage(data=b"second-board", mime="image/png"),
+    )
+    primary = ScriptedLLM("primary", error=LLMRateLimited("quota"))
+    fallback = ScriptedLLM("fallback", deltas=["ok"])
+    chain = FallbackLLM([primary, fallback])
+
+    deltas, _ = collect(chain, images=images)
+
+    assert deltas == ["ok"]
+    assert primary.received_images == [images]
+    assert fallback.received_images == [images]
 
 
 def test_unavailable_falls_back_to_the_next_model() -> None:
