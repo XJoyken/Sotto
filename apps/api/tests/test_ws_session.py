@@ -262,9 +262,7 @@ def test_context_update_is_stored_and_used_in_answers() -> None:
         assert stored is not None
 
         clock.advance(timedelta(minutes=5))
-        socket.send_json(
-            {"type": "session.context", "context": "Тема: пределы функций"}
-        )
+        socket.send_json({"type": "session.context", "context": "Тема: пределы функций"})
 
         socket.send_json({"type": "answer.request", "question": "Что такое предел?"})
         answer_events = receive_until_answer_done(socket)
@@ -292,9 +290,7 @@ def test_context_update_survives_restore() -> None:
             assert isinstance(paused, SessionPausedEvent)
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.restore", "sessionId": started.session_id}
-            )
+            socket.send_json({"type": "session.restore", "sessionId": started.session_id})
             restored = receive_event(socket)
 
     assert isinstance(restored, SessionStartedEvent)

@@ -66,9 +66,7 @@ class FakeClient:
         self.aio = FakeAio(models=self.models)
 
 
-def collect(
-    adapter: GeminiLLM, images: Sequence[LLMImage] = ()
-) -> list[str]:
+def collect(adapter: GeminiLLM, images: Sequence[LLMImage] = ()) -> list[str]:
     async def scenario() -> list[str]:
         return [
             delta

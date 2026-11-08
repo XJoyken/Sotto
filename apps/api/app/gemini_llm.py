@@ -37,9 +37,7 @@ def build_prompt(question: str, lecture_context: str, transcript_excerpt: str) -
         materials_text = materials_text.strip()
     context = context.strip()[:MAX_LECTURE_CONTEXT_CHARS]
     transcript = transcript_excerpt.strip()
-    materials_block = (
-        f"{MATERIALS_PROMPT_HEADER}\n{materials_text}\n\n" if materials_text else ""
-    )
+    materials_block = f"{MATERIALS_PROMPT_HEADER}\n{materials_text}\n\n" if materials_text else ""
     return (
         "Контекст лекции:\n"
         f"{context or 'Контекст лекции не указан.'}\n\n"
@@ -62,10 +60,7 @@ def build_contents(
         return prompt
     return [
         prompt,
-        *(
-            types.Part.from_bytes(data=image.data, mime_type=image.mime)
-            for image in images
-        ),
+        *(types.Part.from_bytes(data=image.data, mime_type=image.mime) for image in images),
     ]
 
 
@@ -118,9 +113,7 @@ class GeminiLLM:
         try:
             stream = await self._client.aio.models.generate_content_stream(
                 model=self.model,
-                contents=build_contents(
-                    question, lecture_context, transcript_excerpt, images
-                ),
+                contents=build_contents(question, lecture_context, transcript_excerpt, images),
                 config=self._generate_config(),
             )
             async for chunk in stream:

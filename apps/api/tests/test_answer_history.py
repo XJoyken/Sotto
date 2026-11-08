@@ -69,18 +69,14 @@ def test_completed_answer_is_replayed_on_restore() -> None:
             assert isinstance(started, SessionStartedEvent)
 
             clock.advance(timedelta(minutes=5))
-            socket.send_json(
-                {"type": "answer.request", "question": "Что такое производная?"}
-            )
+            socket.send_json({"type": "answer.request", "question": "Что такое производная?"})
             answer_events = receive_until_answer_done(socket)
 
         answer_started = answer_events[0]
         assert isinstance(answer_started, AnswerStartedEvent)
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.restore", "sessionId": started.session_id}
-            )
+            socket.send_json({"type": "session.restore", "sessionId": started.session_id})
             restored = receive_event(socket)
             assert isinstance(restored, SessionStartedEvent)
             assert restored.restored is True
@@ -93,8 +89,7 @@ def test_completed_answer_is_replayed_on_restore() -> None:
             assert record.question == "Что такое производная?"
             assert record.status == "done"
             assert record.text == (
-                "НЕТ ДАННЫХ ЛЕКЦИИ: "
-                "Производная показывает скорость изменения функции."
+                "НЕТ ДАННЫХ ЛЕКЦИИ: Производная показывает скорость изменения функции."
             )
             assert record.error is None
             assert record.created_at == clock.now()
@@ -112,9 +107,7 @@ def test_failed_answer_is_replayed_with_its_error_text() -> None:
             assert isinstance(started, SessionStartedEvent)
 
             clock.advance(timedelta(minutes=2))
-            socket.send_json(
-                {"type": "answer.request", "question": "Что такое предел?"}
-            )
+            socket.send_json({"type": "answer.request", "question": "Что такое предел?"})
             answer_events = receive_until_error(socket)
 
         answer_started = answer_events[0]
@@ -124,9 +117,7 @@ def test_failed_answer_is_replayed_with_its_error_text() -> None:
         assert failure.code == "llm_failed"
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.restore", "sessionId": started.session_id}
-            )
+            socket.send_json({"type": "session.restore", "sessionId": started.session_id})
             restored = receive_event(socket)
             assert isinstance(restored, SessionStartedEvent)
 
@@ -161,9 +152,7 @@ def test_interrupted_answer_is_not_saved() -> None:
             assert isinstance(answer_started, AnswerStartedEvent)
 
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.restore", "sessionId": started.session_id}
-            )
+            socket.send_json({"type": "session.restore", "sessionId": started.session_id})
             restored = receive_event(socket)
             assert isinstance(restored, SessionStartedEvent)
 

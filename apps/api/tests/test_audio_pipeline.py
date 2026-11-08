@@ -433,9 +433,7 @@ def test_restore_continues_transcript_timestamps_after_the_last_final() -> None:
         socket.send_json({"type": "session.stop"})
         second_paused = receive_until_paused(socket)
 
-    second_final = next(
-        event for event in second_paused if isinstance(event, TranscriptFinalEvent)
-    )
+    second_final = next(event for event in second_paused if isinstance(event, TranscriptFinalEvent))
     assert second_final.text == "Вторая фраза."
     assert second_final.replay is False
     assert second_final.start_ms >= first_final.end_ms
