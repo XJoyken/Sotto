@@ -1,7 +1,7 @@
 """Unit tests for the Gemini adapter; the SDK client is always faked."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -9,7 +9,7 @@ import pytest
 from google.genai import errors
 
 from app.gemini_llm import SYSTEM_INSTRUCTION, GeminiLLM, build_prompt
-from app.llm import LLMError, LLMRateLimited, LLMUnavailable
+from app.llm import LLMError, LLMImage, LLMRateLimited, LLMUnavailable
 
 
 @dataclass
@@ -39,7 +39,7 @@ class FakeModels:
         self,
         *,
         model: str,
-        contents: str,
+        contents: Any,
         config: Any,
     ) -> FakeStream:
         self.calls.append({"model": model, "contents": contents, "config": config})
@@ -66,7 +66,9 @@ class FakeClient:
         self.aio = FakeAio(models=self.models)
 
 
-def collect(adapter: GeminiLLM) -> list[str]:
+def collect(
+    adapter: GeminiLLM, images: Sequence[LLMImage] = ()
+) -> list[str]:
     async def scenario() -> list[str]:
         return [
             delta
@@ -74,6 +76,7 @@ def collect(adapter: GeminiLLM) -> list[str]:
                 question="Что такое машинное обучение?",
                 lecture_context="Тема: машинное обучение",
                 transcript_excerpt="[0:00] Вступление",
+                images=images,
             )
         ]
 
@@ -101,6 +104,32 @@ def test_streams_chunks_and_sends_prompt_configuration() -> None:
     assert config.temperature == 0.3
     assert config.thinking_config is not None
     assert config.thinking_config.thinking_budget == 0
+
+
+def test_images_are_sent_as_inline_parts_next_to_the_text_prompt() -> None:
+    models = FakeModels(chunks=[Chunk("Ответ.")])
+    adapter = GeminiLLM(
+        api_key="test-key",
+        model="gemini-test",
+        client=FakeClient(models=models),
+    )
+    images = [
+        LLMImage(data=b"jpeg-board", mime="image/jpeg"),
+        LLMImage(data=b"png-board", mime="image/png"),
+    ]
+
+    deltas = collect(adapter, images=images)
+
+    assert deltas == ["Ответ."]
+    contents = models.calls[0]["contents"]
+    assert isinstance(contents, list)
+    assert len(contents) == 3
+    assert isinstance(contents[0], str)
+    assert "Что такое машинное обучение?" in contents[0]
+    assert contents[1].inline_data.mime_type == "image/jpeg"
+    assert contents[1].inline_data.data == b"jpeg-board"
+    assert contents[2].inline_data.mime_type == "image/png"
+    assert contents[2].inline_data.data == b"png-board"
 
 
 def test_prompt_marks_empty_context_and_transcript() -> None:

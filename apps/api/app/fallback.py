@@ -3,7 +3,7 @@
 import logging
 from collections.abc import AsyncIterator, Sequence
 
-from app.llm import LLMError, LLMProvider, LLMRateLimited, LLMUnavailable
+from app.llm import LLMError, LLMImage, LLMProvider, LLMRateLimited, LLMUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -20,11 +20,13 @@ class FallbackStream:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> None:
         self._providers = tuple(providers)
         self._question = question
         self._lecture_context = lecture_context
         self._transcript_excerpt = transcript_excerpt
+        self._images = tuple(images)
         self._iterator = self._run()
         self.model_used: str | None = None
         self.fallback_count = 0
@@ -46,6 +48,7 @@ class FallbackStream:
                     question=self._question,
                     lecture_context=self._lecture_context,
                     transcript_excerpt=self._transcript_excerpt,
+                    images=self._images,
                 ):
                     if not delta:
                         continue
@@ -102,12 +105,14 @@ class FallbackLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> FallbackStream:
         return FallbackStream(
             self._providers,
             question=question,
             lecture_context=lecture_context,
             transcript_excerpt=transcript_excerpt,
+            images=images,
         )
 
     async def aclose(self) -> None:
