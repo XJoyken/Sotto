@@ -121,6 +121,7 @@ def test_system_instruction_requires_brief_answers_and_no_invented_slides() -> N
     assert "3–6" in SYSTEM_INSTRUCTION
     assert "языке вопроса" in SYSTEM_INSTRUCTION
     assert "слайды" in SYSTEM_INSTRUCTION
+    assert "НЕТ ДАННЫХ ЛЕКЦИИ:" in SYSTEM_INSTRUCTION
 
 
 def test_rate_limit_error_is_wrapped_in_rate_limited() -> None:
@@ -203,3 +204,15 @@ def test_transport_read_error_is_wrapped_in_unavailable() -> None:
 
     with pytest.raises(LLMUnavailable):
         collect(adapter)
+
+
+def test_slides_are_kept_outside_the_4000_character_lecture_limit() -> None:
+    slides = "Слайд про обучение с учителем. " * 20
+    context = "x" * 5000 + "\n\nСлайды лекции:\n" + slides
+
+    prompt = build_prompt("Вопрос?", context, "стенограмма")
+
+    assert "x" * 4000 in prompt
+    assert "x" * 4001 not in prompt
+    assert "Слайды лекции:" in prompt
+    assert slides.strip() in prompt

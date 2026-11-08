@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { App } from "./App"
+import { GENERAL_ANSWER_MARKER } from "./lib/answerMarkers"
 import { FakeAudioCapture } from "./test/fakeAudioCapture"
 import { FakeSessionClient } from "./test/fakeSessionClient"
 import { FakeWakeLock } from "./test/fakeWakeLock"
@@ -20,6 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.localStorage.clear()
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     value: "visible",
@@ -529,6 +531,368 @@ describe("session UI with a fake SessionClient", () => {
     act(() => client.emit(loadServerFixture("session.started")))
     expect(await screen.findByText("активна")).toBeInTheDocument()
     expect(screen.queryByText("Соединение потеряно.")).not.toBeInTheDocument()
+  })
+
+  it("marks a general answer with a badge and hides the marker", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-general",
+        question: "Что такое ML?",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "answer.delta",
+        answerId: "answer-general",
+        text: "НЕТ ДАННЫХ ",
+      }),
+    )
+
+    expect(screen.queryByText(/НЕТ ДАННЫХ/)).not.toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "answer.delta",
+        answerId: "answer-general",
+        text: "ЛЕКЦИИ: Это общий ответ.",
+      }),
+    )
+
+    const answer = screen.getByTestId("answer")
+    expect(answer).toHaveAttribute("data-general", "true")
+    expect(screen.getByTestId("general-answer-badge")).toHaveTextContent("Общий ответ")
+    expect(answer).not.toHaveTextContent(GENERAL_ANSWER_MARKER)
+    expect(answer).toHaveTextContent("Это общий ответ.")
+  })
+
+  it("copies a general answer without the marker", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-copy-general",
+        question: "Вопрос",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "answer.done",
+        answerId: "answer-copy-general",
+        text: `${GENERAL_ANSWER_MARKER} Чистый ответ.`,
+      }),
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Копировать" }))
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Чистый ответ."))
+  })
+
+  it("keeps the transcript in a fixed-size scroller and returns to the bottom", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const transcript = screen.getByTestId("transcript")
+    expect(transcript.className).toContain("h-[40dvh]")
+    Object.defineProperty(transcript, "scrollHeight", {
+      configurable: true,
+      value: 1000,
+    })
+    Object.defineProperty(transcript, "clientHeight", {
+      configurable: true,
+      value: 200,
+    })
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Первая фраза",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    expect(transcript.scrollTop).toBe(1000)
+
+    transcript.scrollTop = 700
+    fireEvent.scroll(transcript)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-2",
+        text: "Вторая фраза",
+        startMs: 3_000,
+        endMs: 4_000,
+      }),
+    )
+    expect(transcript.scrollTop).toBe(700)
+
+    const down = await screen.findByRole("button", {
+      name: "Прокрутить стенограмму вниз",
+    })
+    fireEvent.click(down)
+
+    expect(transcript.scrollTop).toBe(1000)
+    expect(
+      screen.queryByRole("button", { name: "Прокрутить стенограмму вниз" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("automatically asks a detected final question", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(client.sentEvents).toContainEqual({
+      type: "answer.request",
+      question: "Почему небо голубое?",
+    })
+  })
+
+  it("does not auto-ask for an ordinary final phrase", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-statement",
+        text: "Сегодня мы разберём машинное обучение.",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.some((event) => event.type === "answer.request"),
+    ).toBe(false)
+  })
+
+  it("persists the auto-answer toggle and respects it", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const toggle = screen.getByRole("checkbox", { name: /Авто-ответ на вопросы/ })
+    expect(toggle).toBeChecked()
+
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(window.localStorage.getItem("sotto:auto-answer")).toBe("false")
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q-off",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    expect(
+      client.sentEvents.some((event) => event.type === "answer.request"),
+    ).toBe(false)
+  })
+
+  it("deduplicates the same auto question within ten seconds", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const emitQuestion = () =>
+      act(() =>
+        client.emit({
+          type: "transcript.final",
+          segmentId: "segment-q-repeat",
+          text: "Почему небо голубое?",
+          startMs: 1_000,
+          endMs: 2_000,
+        }),
+      )
+
+    emitQuestion()
+    emitQuestion()
+
+    expect(
+      client.sentEvents.filter((event) => event.type === "answer.request"),
+    ).toHaveLength(1)
+    now.mockRestore()
+  })
+
+  it("suppresses a different auto question inside the ten-second window", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(2_000_000)
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q1",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q2",
+        text: "Как работает нейронная сеть?",
+        startMs: 3_000,
+        endMs: 4_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.filter((event) => event.type === "answer.request"),
+    ).toHaveLength(1)
+    now.mockRestore()
+  })
+
+  it("does not auto-answer while a manual request has not started yet", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+      target: { value: "Ручной вопрос" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q-in-flight",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.filter((event) => event.type === "answer.request"),
+    ).toHaveLength(1)
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "answer.request",
+      question: "Ручной вопрос",
+    })
+  })
+
+  it("does not auto-answer while another answer is streaming", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-active",
+        question: "Ручной вопрос",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q-active",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.some((event) => event.type === "answer.request"),
+    ).toBe(false)
+  })
+
+  it("uploads and removes lecture slides", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          files: [{ id: "slide-1", name: "лекция.pdf", size: 2048, chars: 100 }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ files: [] }),
+      })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const file = new File(["slide text"], "лекция.pdf", {
+      type: "application/pdf",
+    })
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [file] },
+    })
+
+    expect(await screen.findByText(/лекция\.pdf/)).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/slides",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "X-Session-Id": "session-example-1",
+        }),
+      }),
+    )
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Удалить лекция.pdf" }),
+    )
+
+    await waitFor(() =>
+      expect(screen.queryByText(/лекция\.pdf/)).not.toBeInTheDocument(),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/slides/slide-1",
+      expect.objectContaining({ method: "DELETE" }),
+    )
+  })
+
+  it("shows a slide upload error", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 413,
+        json: async () => ({ detail: "Файл больше 50 МБ." }),
+      }),
+    )
+
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [new File(["x"], "big.pdf", { type: "application/pdf" })] },
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("больше 50 МБ")
   })
 
   it("stops the session, releases the microphone, and shows the ended status", async () => {

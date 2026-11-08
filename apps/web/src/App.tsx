@@ -9,7 +9,12 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
+import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
+import {
+  AUTO_ANSWER_DEDUP_MS,
+  looksLikeQuestion,
+} from "@/lib/questionDetector"
 import {
   WebSocketSessionClient,
   type ConnectionStatus,
@@ -49,6 +54,17 @@ type AnswerState = {
 
 type AnswerRequest = {
   question?: string
+}
+
+type SlideFile = {
+  id: string
+  name: string
+  size: number
+  chars: number
+}
+
+type SlidesResponse = {
+  files: SlideFile[]
 }
 
 type AppProps = {
@@ -101,6 +117,22 @@ function formatTimestamp(milliseconds: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} КБ`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
+}
+
+async function responseError(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: string }
+    return body.detail ?? `Ошибка загрузки (${response.status})`
+  } catch {
+    return `Ошибка загрузки (${response.status})`
+  }
+}
+
 function upsertTranscriptEntry(
   entries: TranscriptEntry[],
   entry: TranscriptEntry,
@@ -141,12 +173,27 @@ export function App({
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
+  const [transcriptAtBottom, setTranscriptAtBottom] = useState(true)
+  const [autoAnswerEnabled, setAutoAnswerEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem("sotto:auto-answer") !== "false"
+    } catch {
+      return true
+    }
+  })
+  const [slideFiles, setSlideFiles] = useState<SlideFile[]>([])
+  const [slideError, setSlideError] = useState<string | null>(null)
+  const [uploadingSlides, setUploadingSlides] = useState(false)
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
   const captureRunningRef = useRef(false)
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null)
+  const transcriptRef = useRef<HTMLDivElement | null>(null)
   const answerEndRef = useRef<HTMLDivElement | null>(null)
+  const autoAnswerEnabledRef = useRef(autoAnswerEnabled)
+  const answerRef = useRef<AnswerState | null>(null)
+  const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
+  const answerRequestInFlightRef = useRef(false)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
@@ -238,6 +285,9 @@ export function App({
           setConnectionLost(true)
           setBrowserNotice(null)
           setWakeLockWarning(null)
+          setSlideFiles([])
+          setSlideError(null)
+          answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -262,6 +312,9 @@ export function App({
           setAnswer(null)
           setLastAnswerRequest(null)
           setCopied(false)
+          setSlideFiles([])
+          setSlideError(null)
+          answerRequestInFlightRef.current = false
           break
         case "transcript.partial":
           setTranscript((previous) =>
@@ -284,6 +337,27 @@ export function App({
               status: "final",
             }),
           )
+          {
+            const trimmed = event.text.trim()
+            const lastAuto = lastAutoQuestionRef.current
+            const now = Date.now()
+            if (
+              autoAnswerEnabledRef.current &&
+              phaseRef.current === "active" &&
+              answerRef.current?.status !== "streaming" &&
+              !answerRequestInFlightRef.current &&
+              looksLikeQuestion(trimmed) &&
+              (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
+            ) {
+              lastAutoQuestionRef.current = { at: now }
+              answerRequestInFlightRef.current = true
+              setLastAnswerRequest({ question: trimmed })
+              setErrorMessage(null)
+              setAnswer(null)
+              setCopied(false)
+              client.send({ type: "answer.request", question: trimmed })
+            }
+          }
           break
         case "session.ended":
           stopCapture()
@@ -291,6 +365,9 @@ export function App({
           updatePhase("ended")
           setWakeLockWarning(null)
           setTranscript([])
+          setSlideFiles([])
+          setSlideError(null)
+          answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -302,6 +379,7 @@ export function App({
           )
           break
         case "answer.started":
+          answerRequestInFlightRef.current = false
           setAnswer({
             answerId: event.answerId,
             question: event.question,
@@ -319,6 +397,7 @@ export function App({
           )
           break
         case "answer.done":
+          answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.answerId === event.answerId
               ? { ...previous, text: event.text, status: "done" }
@@ -326,6 +405,7 @@ export function App({
           )
           break
         case "error":
+          answerRequestInFlightRef.current = false
           if (event.code === "llm_failed") {
             setAnswer((previous) =>
               previous === null
@@ -354,8 +434,19 @@ export function App({
   }, [client, sendStart, stopCapture, updatePhase])
 
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
-  }, [transcript])
+    const container = transcriptRef.current
+    if (container !== null && transcriptAtBottom) {
+      container.scrollTop = container.scrollHeight
+    }
+  }, [transcript, transcriptAtBottom])
+
+  useEffect(() => {
+    autoAnswerEnabledRef.current = autoAnswerEnabled
+  }, [autoAnswerEnabled])
+
+  useEffect(() => {
+    answerRef.current = answer
+  }, [answer])
 
   useEffect(() => {
     answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
@@ -419,6 +510,7 @@ export function App({
     setErrorMessage(null)
     setAnswer(null)
     setCopied(false)
+    answerRequestInFlightRef.current = true
     if (request.question === undefined) {
       client.send({ type: "answer.request" })
     } else {
@@ -433,6 +525,7 @@ export function App({
     setErrorMessage(null)
     setAnswer(null)
     setCopied(false)
+    answerRequestInFlightRef.current = true
     if (lastAnswerRequest.question === undefined) {
       client.send({ type: "answer.request" })
     } else {
@@ -441,15 +534,117 @@ export function App({
   }
 
   async function handleCopyAnswer() {
-    if (answer === null || answer.text === "") {
+    if (answer === null) {
+      return
+    }
+    const presented = presentAnswer(answer.text)
+    if (presented.text === "") {
       return
     }
     try {
-      await navigator.clipboard.writeText(answer.text)
+      await navigator.clipboard.writeText(presented.text)
       setCopied(true)
     } catch {
       setErrorMessage("Не удалось скопировать ответ. Скопируйте текст вручную.")
     }
+  }
+
+  function handleTranscriptScroll() {
+    const container = transcriptRef.current
+    if (container === null) {
+      return
+    }
+    const distanceToBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight
+    setTranscriptAtBottom(distanceToBottom <= 24)
+  }
+
+  function handleAutoAnswerChange(enabled: boolean) {
+    setAutoAnswerEnabled(enabled)
+    try {
+      window.localStorage.setItem("sotto:auto-answer", enabled ? "true" : "false")
+    } catch {
+      // Private browsing or a storage quota error must not break control.
+    }
+  }
+
+  async function handleSlideFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    if (files.length === 0) {
+      return
+    }
+    if (sessionId === null) {
+      setSlideError("Сначала начните сессию.")
+      return
+    }
+    if (slideFiles.length + files.length > 5) {
+      setSlideError("На сессию можно загрузить не больше 5 файлов.")
+      return
+    }
+    const oversized = files.find((file) => file.size > 50 * 1024 * 1024)
+    if (oversized !== undefined) {
+      setSlideError(`Файл «${oversized.name}» больше 50 МБ.`)
+      return
+    }
+
+    setSlideError(null)
+    setUploadingSlides(true)
+    try {
+      let latest = slideFiles
+      for (const file of files) {
+        const response = await fetch("/api/slides", {
+          method: "POST",
+          headers: {
+            "X-Session-Id": sessionId,
+            "X-Filename": encodeURIComponent(file.name),
+          },
+          body: file,
+        })
+        if (!response.ok) {
+          throw new Error(await responseError(response))
+        }
+        const payload = (await response.json()) as SlidesResponse
+        latest = payload.files
+        setSlideFiles(latest)
+      }
+    } catch (error) {
+      setSlideError(
+        error instanceof Error ? error.message : "Не удалось загрузить слайды.",
+      )
+    } finally {
+      setUploadingSlides(false)
+    }
+  }
+
+  async function removeSlide(fileId: string) {
+    if (sessionId === null) {
+      return
+    }
+    setSlideError(null)
+    try {
+      const response = await fetch(`/api/slides/${fileId}`, {
+        method: "DELETE",
+        headers: { "X-Session-Id": sessionId },
+      })
+      if (!response.ok) {
+        throw new Error(await responseError(response))
+      }
+      const payload = (await response.json()) as SlidesResponse
+      setSlideFiles(payload.files)
+    } catch (error) {
+      setSlideError(
+        error instanceof Error ? error.message : "Не удалось удалить файл.",
+      )
+    }
+  }
+
+  function scrollTranscriptToBottom() {
+    const container = transcriptRef.current
+    if (container !== null) {
+      container.scrollTop = container.scrollHeight
+    }
+    setTranscriptAtBottom(true)
   }
 
   function handleRestart() {
@@ -525,6 +720,7 @@ export function App({
   }
 
   const canStart = phase === "idle" || phase === "ended"
+  const presentedAnswer = answer === null ? null : presentAnswer(answer.text)
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
   const answerStreaming = answer?.status === "streaming"
@@ -579,6 +775,69 @@ export function App({
               <p className="text-right text-xs text-muted-foreground" aria-live="polite">
                 {context.length} / {MAX_CONTEXT_CHARS}
               </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium">Слайды лекции</p>
+                <label
+                  htmlFor="slide-upload"
+                  className={`${secondaryButtonClass} ${
+                    phase !== "active" || uploadingSlides
+                      ? "pointer-events-none opacity-50"
+                      : "cursor-pointer"
+                  }`}
+                >
+                  {uploadingSlides ? "Загружаем…" : "Добавить файлы"}
+                </label>
+                <input
+                  id="slide-upload"
+                  type="file"
+                  multiple
+                  accept=".pdf,.pptx,.docx,.txt,.md"
+                  onChange={(event) => void handleSlideFiles(event)}
+                  disabled={phase !== "active" || uploadingSlides}
+                  className="sr-only"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                PDF, PPTX, DOCX, TXT, MD · до 50 МБ · только в памяти сессии.
+              </p>
+
+              {slideError !== null && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                >
+                  {slideError}
+                </p>
+              )}
+
+              {slideFiles.length > 0 && (
+                <ul className="space-y-1 text-sm">
+                  {slideFiles.map((file) => (
+                    <li
+                      key={file.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                    >
+                      <span className="min-w-0 break-words">
+                        {file.name}{" "}
+                        <span className="text-xs text-muted-foreground">
+                          {formatBytes(file.size)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void removeSlide(file.id)}
+                        aria-label={`Удалить ${file.name}`}
+                        className="shrink-0 text-sm font-medium underline underline-offset-2"
+                      >
+                        Удалить
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <div className="grid gap-2 text-sm sm:grid-cols-3">
@@ -686,42 +945,56 @@ export function App({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div
-              data-testid="transcript"
-              aria-live="polite"
-              className="max-h-80 space-y-3 overflow-y-auto"
-            >
-              {transcript.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  Пока тишина. Начните сессию и говорите.
-                </p>
-              ) : (
-                transcript.map((entry) => (
-                  <div
-                    key={entry.segmentId}
-                    data-testid={`transcript-entry-${entry.segmentId}`}
-                    data-status={entry.status}
-                    className="space-y-1"
-                  >
-                    <p className="text-xs font-medium tabular-nums text-muted-foreground">
-                      {formatTimestamp(entry.startMs)}
-                      {entry.status === "partial" && (
-                        <span className="ml-2 font-normal italic">распознаётся…</span>
-                      )}
-                    </p>
-                    <p
-                      className={
-                        entry.status === "final"
-                          ? "break-words text-sm text-foreground"
-                          : "break-words text-sm italic text-muted-foreground"
-                      }
+            <div className="relative">
+              <div
+                ref={transcriptRef}
+                onScroll={handleTranscriptScroll}
+                data-testid="transcript"
+                aria-live="polite"
+                className="h-[40dvh] min-h-64 max-h-[32rem] space-y-3 overflow-y-auto pr-2"
+              >
+                {transcript.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    Пока тишина. Начните сессию и говорите.
+                  </p>
+                ) : (
+                  transcript.map((entry) => (
+                    <div
+                      key={entry.segmentId}
+                      data-testid={`transcript-entry-${entry.segmentId}`}
+                      data-status={entry.status}
+                      className="space-y-1"
                     >
-                      {entry.text}
-                    </p>
-                  </div>
-                ))
+                      <p className="text-xs font-medium tabular-nums text-muted-foreground">
+                        {formatTimestamp(entry.startMs)}
+                        {entry.status === "partial" && (
+                          <span className="ml-2 font-normal italic">распознаётся…</span>
+                        )}
+                      </p>
+                      <p
+                        className={
+                          entry.status === "final"
+                            ? "break-words text-sm text-foreground"
+                            : "break-words text-sm italic text-muted-foreground"
+                        }
+                      >
+                        {entry.text}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {!transcriptAtBottom && (
+                <button
+                  type="button"
+                  onClick={scrollTranscriptToBottom}
+                  aria-label="Прокрутить стенограмму вниз"
+                  className="absolute bottom-2 right-3 rounded-full border bg-background px-3 py-1 text-xs font-medium shadow-sm hover:bg-muted"
+                >
+                  Вниз
+                </button>
               )}
-              <div ref={transcriptEndRef} />
             </div>
           </CardContent>
         </Card>
@@ -734,6 +1007,21 @@ export function App({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={autoAnswerEnabled}
+                onChange={(event) => handleAutoAnswerChange(event.target.checked)}
+                className="mt-1 h-4 w-4 rounded border"
+              />
+              <span>
+                <span className="font-medium">Авто-ответ на вопросы</span>
+                <span className="block text-xs text-muted-foreground">
+                  Автоматически отвечать, когда распознанная фраза похожа на вопрос.
+                </span>
+              </span>
+            </label>
+
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
@@ -770,12 +1058,20 @@ export function App({
               <div
                 data-testid="answer"
                 data-status={answer.status}
+                data-general={presentedAnswer?.isGeneral ?? false}
                 className="space-y-3 rounded-lg border bg-muted/30 px-4 py-3"
               >
-                <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
+                  {presentedAnswer?.isGeneral === true && (
+                    <Badge variant="secondary" data-testid="general-answer-badge">
+                      Общий ответ
+                    </Badge>
+                  )}
+                </div>
                 <div aria-live="polite" className="space-y-1">
                   <p className="whitespace-pre-wrap break-words text-sm text-foreground">
-                    {answer.text}
+                    {presentedAnswer?.text ?? ""}
                     {answer.status === "streaming" && (
                       <span aria-hidden="true" className="ml-0.5 animate-pulse">
                         ▍
@@ -798,7 +1094,7 @@ export function App({
                   <button
                     type="button"
                     onClick={() => void handleCopyAnswer()}
-                    disabled={answer.text === ""}
+                    disabled={(presentedAnswer?.text ?? "") === ""}
                     className={secondaryButtonClass}
                   >
                     {copied ? "Скопировано" : "Копировать"}

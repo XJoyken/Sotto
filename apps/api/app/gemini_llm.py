@@ -10,21 +10,30 @@ from app.llm import LLMError, LLMRateLimited, LLMUnavailable
 
 MAX_LECTURE_CONTEXT_CHARS = 4000
 DEFAULT_MODEL = "gemini-3.8-flash"
+SLIDES_PROMPT_HEADER = "Слайды лекции:"
 
 SYSTEM_INSTRUCTION = (
     "Ты — ассистент на лекции. Отвечай кратко, в 3–6 предложениях, на языке вопроса. "
-    "Сначала опирайся на контекст лекции и стенограмму. Если данных не хватает, честно "
-    "скажи об этом и дай общий ответ. Не выдумывай ссылки на слайды, номера страниц, "
-    "цитаты и источники."
+    "Сначала опирайся на контекст лекции и стенограмму. Если данных не хватает, начни ответ "
+    "ровно со строки «НЕТ ДАННЫХ ЛЕКЦИИ:» и затем дай общий ответ. Не выдумывай ссылки на "
+    "слайды, номера страниц, цитаты и источники."
 )
 
 
 def build_prompt(question: str, lecture_context: str, transcript_excerpt: str) -> str:
-    context = lecture_context.strip()[:MAX_LECTURE_CONTEXT_CHARS]
+    context = lecture_context.strip()
+    slides = ""
+    marker = f"\n\n{SLIDES_PROMPT_HEADER}\n"
+    if marker in context:
+        context, slides = context.split(marker, 1)
+        slides = slides.strip()
+    context = context.strip()[:MAX_LECTURE_CONTEXT_CHARS]
     transcript = transcript_excerpt.strip()
+    slides_block = f"{SLIDES_PROMPT_HEADER}\n{slides}\n\n" if slides else ""
     return (
         "Контекст лекции:\n"
         f"{context or 'Контекст лекции не указан.'}\n\n"
+        f"{slides_block}"
         "Последние 10 минут стенограммы:\n"
         f"{transcript or 'Стенограмма пока пуста.'}\n\n"
         "Вопрос студента:\n"

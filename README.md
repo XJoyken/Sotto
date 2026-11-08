@@ -57,9 +57,12 @@ Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the A
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
-are removed. The answer card sends a typed question (or asks about the latest final phrase) and
-shows the streamed response from the fake LLM by default; set `LLM_PROVIDER=gemini` to use the
-real Gemini adapter. Stopping either process stops both (`concurrently --kill-others`).
+are removed. The answer card sends a typed question (or asks about the latest final phrase), can answer
+detected spoken questions automatically, and shows the streamed response from the fake LLM by
+default; set `LLM_PROVIDER=gemini` to use the real Gemini adapter. Answers that need general
+knowledge instead of lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
+scroll area. PDF/PPTX/DOCX/TXT/MD slides up to 50 MB can be added to a session. Stopping either
+process stops both (`concurrently --kill-others`).
 
 ## Production deployment
 
@@ -302,6 +305,7 @@ in the walking-skeleton tickets.
 │   │   │   ├── llm.py        LLM protocol and deterministic fake
 │   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
+│   │   │   ├── slides.py     In-memory slide parsing and session storage
 │   │   │   ├── smoke.py      Public smoke URL/header helpers
 │   │   │   ├── transcript.py Final transcript store and 10-minute excerpt
 │   │   │   └── main.py       App factory, /api/health, /ws endpoint
@@ -312,7 +316,7 @@ in the walking-skeleton tickets.
 │   └── web/                  Vite + React + TypeScript app
 │       ├── src/
 │       │   ├── components/ui/  shadcn/ui components (Card, Badge)
-│       │   ├── lib/            cn, Zod contract, SessionClient
+│       │   ├── lib/            cn, Zod contract, SessionClient, answer markers, question detector
 │       │   ├── test/           Fake SessionClient and fixture loader
 │       │   ├── App.tsx         API status and session screen
 │       │   └── main.tsx        Entry point
@@ -330,8 +334,8 @@ in the walking-skeleton tickets.
 
 ## WebSocket contract and session lifecycle
 
-The single browser/server seam is `GET /ws`. Every JSON event has a `type` field; both sides
-validate events against the same shapes:
+The realtime browser/server seam is `GET /ws`. Slide uploads use the REST endpoints described
+below. Every JSON event has a `type` field; both sides validate events against the same shapes:
 
 - API: Pydantic discriminated unions in `apps/api/app/events.py`.
 - Web: Zod discriminated unions in `apps/web/src/lib/contracts.ts`.
@@ -380,6 +384,21 @@ same interface.
 - An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and
   offers a retry. Stopping the session or losing the socket cancels an in-flight answer.
 - The answer card supports copy and close, and announces updates through `aria-live`.
+- If the model lacks lecture data, it starts its answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips
+  the marker and shows an “Общий ответ” badge; copying uses the clean text.
+- When “Авто-ответ на вопросы” is enabled, a final transcript phrase that looks like a question
+  automatically sends `answer.request` with that phrase. The same question is suppressed for 10
+  seconds; the setting is stored in `localStorage`.
+- The transcript scrolls inside a fixed-height window. Auto-scroll pauses when the user scrolls up,
+  and a “вниз” button returns to the newest phrase.
+
+### Slide uploads
+
+- `POST /api/slides` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
+- `DELETE /api/slides/{fileId}` removes a file.
+- Supported formats: PDF, PPTX, DOCX, TXT, MD; up to 50 MB per file, 5 files and 150 MB per session.
+- Text is parsed in memory, capped at 100k characters per file and 200k per session, and included
+  in the LLM prompt under “Слайды лекции”. Files never touch disk and disappear with the session.
 
 ## CI
 
