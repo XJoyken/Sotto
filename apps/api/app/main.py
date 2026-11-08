@@ -3,12 +3,14 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from time import perf_counter
+from typing import Any
+from urllib.parse import unquote
 from uuid import uuid4
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
@@ -35,7 +37,8 @@ from app.events import (
 from app.llm import LLMProvider
 from app.logging import configure_logging
 from app.pipeline import AudioPipeline, VADFactory
-from app.sessions import Clock, SessionLimits, SessionManager, SystemClock
+from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
+from app.slides import MAX_FILE_BYTES, SlideError, SlideFile
 from app.transcript import SessionTranscript
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
@@ -120,6 +123,56 @@ def create_app(
     @app.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(status="ok", version=__version__)
+
+    def require_session(session_id: str | None) -> Session:
+        if session_id is None:
+            raise HTTPException(status_code=400, detail="Не указан X-Session-Id.")
+        session = session_manager.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Сессия не найдена.")
+        return session
+
+    @app.get("/api/slides")
+    def list_slides(
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> dict[str, Any]:
+        session = require_session(x_session_id)
+        return _slides_payload(session.slides.files)
+
+    @app.post("/api/slides")
+    async def upload_slide(
+        request: Request,
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> dict[str, Any]:
+        session = require_session(x_session_id)
+        filename = unquote(request.headers.get("x-filename", ""))
+        if not filename:
+            raise HTTPException(status_code=400, detail="Не указано имя файла.")
+
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_FILE_BYTES:
+                raise HTTPException(status_code=413, detail="Файл больше 50 МБ.")
+            data.extend(chunk)
+
+        try:
+            session.slides.add(filename, bytes(data))
+        except SlideError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+        session_manager.touch(session.session_id)
+        return _slides_payload(session.slides.files)
+
+    @app.delete("/api/slides/{file_id}")
+    def delete_slide(
+        file_id: str,
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> dict[str, Any]:
+        session = require_session(x_session_id)
+        if not session.slides.remove(file_id):
+            raise HTTPException(status_code=404, detail="Файл не найден.")
+        session_manager.touch(session.session_id)
+        return _slides_payload(session.slides.files)
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -336,6 +389,11 @@ def create_app(
 
                     session = session_manager.get(session_id)
                     lecture_context = (session.context or "") if session is not None else ""
+                    slides_excerpt = session.slides.prompt_excerpt() if session is not None else ""
+                    if slides_excerpt:
+                        lecture_context = (
+                            f"{lecture_context}\n\nСлайды лекции:\n{slides_excerpt}"
+                        ).strip()
                     transcript_excerpt = transcript.excerpt_last_minutes()
                     answer_id = uuid4().hex
                     logger.info(
@@ -534,6 +592,20 @@ def _error(*, code: ErrorCode, message: str, recoverable: bool) -> ErrorEvent:
         message=message,
         recoverable=recoverable,
     )
+
+
+def _slides_payload(files: Sequence[SlideFile]) -> dict[str, Any]:
+    return {
+        "files": [
+            {
+                "id": file.file_id,
+                "name": file.name,
+                "size": file.size,
+                "chars": file.chars,
+            }
+            for file in files
+        ]
+    }
 
 
 def _not_started_error() -> ErrorEvent:

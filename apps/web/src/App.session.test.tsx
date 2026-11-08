@@ -753,6 +753,79 @@ describe("session UI with a fake SessionClient", () => {
     ).toBe(false)
   })
 
+  it("uploads and removes lecture slides", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          files: [{ id: "slide-1", name: "лекция.pdf", size: 2048, chars: 100 }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ files: [] }),
+      })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const file = new File(["slide text"], "лекция.pdf", {
+      type: "application/pdf",
+    })
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [file] },
+    })
+
+    expect(await screen.findByText(/лекция\.pdf/)).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/slides",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "X-Session-Id": "session-example-1",
+        }),
+      }),
+    )
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Удалить лекция.pdf" }),
+    )
+
+    await waitFor(() =>
+      expect(screen.queryByText(/лекция\.pdf/)).not.toBeInTheDocument(),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/slides/slide-1",
+      expect.objectContaining({ method: "DELETE" }),
+    )
+  })
+
+  it("shows a slide upload error", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 413,
+        json: async () => ({ detail: "Файл больше 50 МБ." }),
+      }),
+    )
+
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [new File(["x"], "big.pdf", { type: "application/pdf" })] },
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("больше 50 МБ")
+  })
+
   it("stops the session, releases the microphone, and shows the ended status", async () => {
     const { client, capture } = await renderSessionApp()
     await startActiveSession(client)

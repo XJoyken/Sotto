@@ -57,6 +57,17 @@ type AnswerRequest = {
   question?: string
 }
 
+type SlideFile = {
+  id: string
+  name: string
+  size: number
+  chars: number
+}
+
+type SlidesResponse = {
+  files: SlideFile[]
+}
+
 type AppProps = {
   createSessionClient?: () => SessionClient
   createAudioCapture?: () => AudioCapture
@@ -107,6 +118,22 @@ function formatTimestamp(milliseconds: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} КБ`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
+}
+
+async function responseError(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: string }
+    return body.detail ?? `Ошибка загрузки (${response.status})`
+  } catch {
+    return `Ошибка загрузки (${response.status})`
+  }
+}
+
 function upsertTranscriptEntry(
   entries: TranscriptEntry[],
   entry: TranscriptEntry,
@@ -155,6 +182,9 @@ export function App({
       return true
     }
   })
+  const [slideFiles, setSlideFiles] = useState<SlideFile[]>([])
+  const [slideError, setSlideError] = useState<string | null>(null)
+  const [uploadingSlides, setUploadingSlides] = useState(false)
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
@@ -255,6 +285,8 @@ export function App({
           setConnectionLost(true)
           setBrowserNotice(null)
           setWakeLockWarning(null)
+          setSlideFiles([])
+          setSlideError(null)
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -279,6 +311,8 @@ export function App({
           setAnswer(null)
           setLastAnswerRequest(null)
           setCopied(false)
+          setSlideFiles([])
+          setSlideError(null)
           break
         case "transcript.partial":
           setTranscript((previous) =>
@@ -330,6 +364,8 @@ export function App({
           updatePhase("ended")
           setWakeLockWarning(null)
           setTranscript([])
+          setSlideFiles([])
+          setSlideError(null)
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -525,6 +561,77 @@ export function App({
     }
   }
 
+  async function handleSlideFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    if (files.length === 0) {
+      return
+    }
+    if (sessionId === null) {
+      setSlideError("Сначала начните сессию.")
+      return
+    }
+    if (slideFiles.length + files.length > 5) {
+      setSlideError("На сессию можно загрузить не больше 5 файлов.")
+      return
+    }
+    const oversized = files.find((file) => file.size > 50 * 1024 * 1024)
+    if (oversized !== undefined) {
+      setSlideError(`Файл «${oversized.name}» больше 50 МБ.`)
+      return
+    }
+
+    setSlideError(null)
+    setUploadingSlides(true)
+    try {
+      let latest = slideFiles
+      for (const file of files) {
+        const response = await fetch("/api/slides", {
+          method: "POST",
+          headers: {
+            "X-Session-Id": sessionId,
+            "X-Filename": encodeURIComponent(file.name),
+          },
+          body: file,
+        })
+        if (!response.ok) {
+          throw new Error(await responseError(response))
+        }
+        const payload = (await response.json()) as SlidesResponse
+        latest = payload.files
+      }
+      setSlideFiles(latest)
+    } catch (error) {
+      setSlideError(
+        error instanceof Error ? error.message : "Не удалось загрузить слайды.",
+      )
+    } finally {
+      setUploadingSlides(false)
+    }
+  }
+
+  async function removeSlide(fileId: string) {
+    if (sessionId === null) {
+      return
+    }
+    setSlideError(null)
+    try {
+      const response = await fetch(`/api/slides/${fileId}`, {
+        method: "DELETE",
+        headers: { "X-Session-Id": sessionId },
+      })
+      if (!response.ok) {
+        throw new Error(await responseError(response))
+      }
+      const payload = (await response.json()) as SlidesResponse
+      setSlideFiles(payload.files)
+    } catch (error) {
+      setSlideError(
+        error instanceof Error ? error.message : "Не удалось удалить файл.",
+      )
+    }
+  }
+
   function scrollTranscriptToBottom() {
     const container = transcriptRef.current
     if (container !== null) {
@@ -661,6 +768,69 @@ export function App({
               <p className="text-right text-xs text-muted-foreground" aria-live="polite">
                 {context.length} / {MAX_CONTEXT_CHARS}
               </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium">Слайды лекции</p>
+                <label
+                  htmlFor="slide-upload"
+                  className={`${secondaryButtonClass} ${
+                    phase !== "active" || uploadingSlides
+                      ? "pointer-events-none opacity-50"
+                      : "cursor-pointer"
+                  }`}
+                >
+                  {uploadingSlides ? "Загружаем…" : "Добавить файлы"}
+                </label>
+                <input
+                  id="slide-upload"
+                  type="file"
+                  multiple
+                  accept=".pdf,.pptx,.docx,.txt,.md"
+                  onChange={(event) => void handleSlideFiles(event)}
+                  disabled={phase !== "active" || uploadingSlides}
+                  className="sr-only"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                PDF, PPTX, DOCX, TXT, MD · до 50 МБ · только в памяти сессии.
+              </p>
+
+              {slideError !== null && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                >
+                  {slideError}
+                </p>
+              )}
+
+              {slideFiles.length > 0 && (
+                <ul className="space-y-1 text-sm">
+                  {slideFiles.map((file) => (
+                    <li
+                      key={file.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                    >
+                      <span className="min-w-0 break-words">
+                        {file.name}{" "}
+                        <span className="text-xs text-muted-foreground">
+                          {formatBytes(file.size)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void removeSlide(file.id)}
+                        aria-label={`Удалить ${file.name}`}
+                        className="shrink-0 text-sm font-medium underline underline-offset-2"
+                      >
+                        Удалить
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <div className="grid gap-2 text-sm sm:grid-cols-3">
