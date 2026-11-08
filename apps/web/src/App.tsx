@@ -191,8 +191,16 @@ function prependAnswer(
   return [record, ...entries.filter((entry) => entry.answerId !== record.answerId)]
 }
 
+function dedupeAnswers(entries: AnswerRecord[]): AnswerRecord[] {
+  const byId = new Map<string, AnswerRecord>()
+  for (const entry of entries) {
+    byId.set(entry.answerId, entry)
+  }
+  return [...byId.values()]
+}
+
 function sortAnswersNewestFirst(entries: AnswerRecord[]): AnswerRecord[] {
-  return [...entries].sort((left, right) => {
+  return dedupeAnswers(entries).sort((left, right) => {
     const leftTime = Date.parse(left.createdAt)
     const rightTime = Date.parse(right.createdAt)
     if (Number.isNaN(leftTime) || Number.isNaN(rightTime) || leftTime === rightTime) {
@@ -275,13 +283,19 @@ export function App({
     setCopiedAnswerId(null)
   }, [])
 
-  const clearAnswers = useCallback(() => {
-    answerRef.current = null
+  const clearAnswerFeed = useCallback(() => {
     setAnswers([])
-    setStreamingAnswer(null)
     setExpandedAnswerIds(new Set())
     setCopiedAnswerId(null)
   }, [])
+
+  const clearAnswers = useCallback(() => {
+    answerRef.current = null
+    setStreamingAnswer(null)
+    setAnswerPreparing(false)
+    answerRequestInFlightRef.current = false
+    clearAnswerFeed()
+  }, [clearAnswerFeed])
 
   const stopCapture = useCallback(() => {
     desiredRecordingRef.current = false
@@ -480,9 +494,11 @@ export function App({
           setContext(hasPendingContext ? pendingContext : serverContext)
           contextRef.current = hasPendingContext ? pendingContext : serverContext
           syncedContextRef.current = serverContext
-          answerRequestInFlightRef.current = false
-          setAnswerPreparing(false)
-          clearAnswers()
+          if (event.restored) {
+            clearAnswerFeed()
+          } else {
+            clearAnswers()
+          }
           if (hasPendingContext) {
             sendContextUpdate(pendingContext)
           }
@@ -513,11 +529,13 @@ export function App({
         }
         case "answer.history": {
           const ordered = sortAnswersNewestFirst(event.answers)
-          answerRef.current = null
-          setStreamingAnswer(null)
           setAnswers(ordered)
           setExpandedAnswerIds(
-            new Set(ordered.length > 0 ? [ordered[0].answerId] : []),
+            new Set(
+              answerRef.current === null && ordered.length > 0
+                ? [ordered[0].answerId]
+                : [],
+            ),
           )
           setCopiedAnswerId(null)
           break
@@ -573,25 +591,6 @@ export function App({
           updatePhase("paused")
           setWakeLockWarning(null)
           setMicrophone("off")
-          answerRequestInFlightRef.current = false
-          setAnswerPreparing(false)
-          {
-            const pausedAnswer = answerRef.current
-            if (pausedAnswer !== null) {
-              if (pausedAnswer.text !== "") {
-                recordAnswer({
-                  answerId: pausedAnswer.answerId,
-                  question: pausedAnswer.question,
-                  status: "done",
-                  text: pausedAnswer.text,
-                  error: null,
-                  createdAt: new Date().toISOString(),
-                })
-              }
-              answerRef.current = null
-              setStreamingAnswer(null)
-            }
-          }
           break
         case "session.ended":
           if (
@@ -710,6 +709,7 @@ export function App({
     }
   }, [
     attachSession,
+    clearAnswerFeed,
     clearAnswers,
     client,
     loadSessionMaterials,

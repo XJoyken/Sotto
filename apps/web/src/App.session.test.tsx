@@ -1123,7 +1123,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled()
   })
 
-  it("unblocks the question card when recording pauses during preparation and streaming", async () => {
+  it("keeps the in-flight answer through a pause and finishes it once", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -1132,14 +1132,16 @@ describe("session UI with a fake SessionClient", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
     expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
 
     act(() =>
       client.emit({ type: "session.paused", sessionId: "session-example-1" }),
     )
 
-    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
-    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
-    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
+    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
 
     await clickStart()
     act(() =>
@@ -1147,7 +1149,10 @@ describe("session UI with a fake SessionClient", () => {
         sessionStarted({ sessionId: "session-example-1", restored: true }),
       ),
     )
-    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
+
     act(() =>
       client.emit({
         type: "answer.started",
@@ -1155,36 +1160,62 @@ describe("session UI with a fake SessionClient", () => {
         question: "Что такое ML?",
       }),
     )
+    act(() =>
+      client.emit({
+        type: "answer.delta",
+        answerId: "answer-paused",
+        text: "Частичный ответ.",
+      }),
+    )
+
+    expect(screen.getByTestId("answer")).toHaveTextContent("Частичный ответ.")
     expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
 
     act(() =>
       client.emit({ type: "session.paused", sessionId: "session-example-1" }),
     )
 
+    const streaming = screen.getByTestId("answer")
+    expect(streaming).toHaveAttribute("data-status", "streaming")
+    expect(streaming).toHaveTextContent("Частичный ответ.")
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
+    expect(screen.queryByTestId("answer-answer-paused")).not.toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "answer.done",
+        answerId: "answer-paused",
+        text: "Полный ответ после паузы.",
+      }),
+    )
+
+    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
+    const card = screen.getByTestId("answer-answer-paused")
+    expect(card).toHaveAttribute("data-status", "done")
+    expect(card).toHaveTextContent("Полный ответ после паузы.")
+    expect(screen.getAllByTestId(/^answer-answer-/)).toHaveLength(1)
     expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
-    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "answer.done",
+        answerId: "answer-paused",
+        text: "Полный ответ после паузы.",
+      }),
+    )
+
+    expect(screen.getAllByTestId(/^answer-answer-/)).toHaveLength(1)
   })
 
-  it("unblocks the question card when a restored session starts during preparation and streaming", async () => {
+  it("keeps the in-flight answer when a restored session starts during streaming", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
     fireEvent.change(screen.getByLabelText("Задать свой вопрос"), {
       target: { value: "Что такое ML?" },
     })
-    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
-    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
-
-    act(() =>
-      client.emit(
-        sessionStarted({ sessionId: "session-example-1", restored: true }),
-      ),
-    )
-
-    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
-    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
-    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
-
     fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
     act(() =>
       client.emit({
@@ -1193,7 +1224,13 @@ describe("session UI with a fake SessionClient", () => {
         question: "Что такое ML?",
       }),
     )
-    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+    act(() =>
+      client.emit({
+        type: "answer.delta",
+        answerId: "answer-restored",
+        text: "Частичный ответ.",
+      }),
+    )
 
     act(() =>
       client.emit(
@@ -1201,8 +1238,49 @@ describe("session UI with a fake SessionClient", () => {
       ),
     )
 
+    const streaming = screen.getByTestId("answer")
+    expect(streaming).toHaveAttribute("data-status", "streaming")
+    expect(streaming).toHaveTextContent("Частичный ответ.")
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+
+    act(() =>
+      client.emit({
+        type: "answer.history",
+        answers: [
+          {
+            answerId: "answer-old",
+            question: "Старый вопрос",
+            status: "done",
+            text: "Старый ответ.",
+            error: null,
+            createdAt: "2026-01-01T10:03:00+00:00",
+          },
+        ],
+      }),
+    )
+
+    expect(screen.getByTestId("answer")).toHaveTextContent("Частичный ответ.")
+    const oldCard = screen.getByTestId("answer-answer-old")
+    expect(within(oldCard).queryByText("Старый ответ.")).not.toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "answer.done",
+        answerId: "answer-restored",
+        text: "Полный ответ после восстановления.",
+      }),
+    )
+
+    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
+    const cards = screen.getAllByTestId(/^answer-answer-/)
+    expect(cards.map((card) => card.getAttribute("data-testid"))).toEqual([
+      "answer-answer-restored",
+      "answer-answer-old",
+    ])
+    expect(screen.getByTestId("answer-answer-restored")).toHaveTextContent(
+      "Полный ответ после восстановления.",
+    )
     expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
-    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
   })
 
   it("copies the finished answer from the feed and keeps it there", async () => {

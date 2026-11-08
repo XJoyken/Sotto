@@ -178,6 +178,34 @@ describe("answer feed", () => {
     expect(within(older).queryByText("Старый ответ.")).not.toBeInTheDocument()
   })
 
+  it("stores restored history once per answerId", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-saved")
+    const { client } = await renderSessionApp({ attach: false })
+
+    await restoreHistory(
+      [
+        answerRecord({
+          answerId: "answer-repeat",
+          question: "Повторный вопрос",
+          text: "Старый текст.",
+          createdAt: "2026-01-01T10:03:00+00:00",
+        }),
+        answerRecord({
+          answerId: "answer-repeat",
+          question: "Повторный вопрос",
+          text: "Обновлённый текст.",
+          createdAt: "2026-01-01T10:05:00+00:00",
+        }),
+      ],
+      client,
+    )
+
+    const cards = historyCards()
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toHaveTextContent("Обновлённый текст.")
+    expect(cards[0]).not.toHaveTextContent("Старый текст.")
+  })
+
   it("keeps previous answers when a new question is asked and answered", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
