@@ -8,6 +8,7 @@ import {
   PHOTO_JPEG_QUALITY,
   MaterialPreparationError,
   downscalePhoto,
+  materialPreviewPlaceholder,
   prepareMaterials,
 } from "./materials"
 
@@ -94,6 +95,17 @@ afterEach(() => {
       value: originalToBlob,
     })
   }
+})
+
+describe("materialPreviewPlaceholder", () => {
+  it("asks to wait while a generated preview is loading", () => {
+    expect(materialPreviewPlaceholder(true, false)).toBe("Загружаем превью…")
+  })
+
+  it("reports no preview when the file has none or generation failed", () => {
+    expect(materialPreviewPlaceholder(false, false)).toBe("Превью нет")
+    expect(materialPreviewPlaceholder(true, true)).toBe("Превью нет")
+  })
 })
 
 describe("prepareMaterials", () => {

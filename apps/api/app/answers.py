@@ -8,6 +8,15 @@ AnswerStatus = Literal["done", "error"]
 
 
 @dataclass(frozen=True)
+class AnswerOutcome:
+    """Finished answer attempt before it is stored on the session."""
+
+    status: AnswerStatus
+    text: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class AnswerRecord:
     """One finished answer attempt with the question it answered."""
 
@@ -17,6 +26,24 @@ class AnswerRecord:
     text: str | None
     error: str | None
     created_at: datetime
+
+    @classmethod
+    def from_outcome(
+        cls,
+        *,
+        answer_id: str,
+        question: str,
+        outcome: AnswerOutcome,
+        created_at: datetime,
+    ) -> "AnswerRecord":
+        return cls(
+            answer_id=answer_id,
+            question=question,
+            status=outcome.status,
+            text=outcome.text,
+            error=outcome.error,
+            created_at=created_at,
+        )
 
 
 @dataclass

@@ -115,7 +115,7 @@ function completeAnswer(
 }
 
 function historyCards(): HTMLElement[] {
-  return within(screen.getByTestId("answer-feed")).queryAllByTestId(
+  return within(screen.getByTestId("answer-history")).queryAllByTestId(
     /^answer-answer-/,
   )
 }
@@ -134,10 +134,10 @@ async function restoreHistory(
     ),
   )
   act(() => client.emit(historyEvent(answers)))
-  await screen.findByTestId("answer-feed")
+  await screen.findByTestId("answer-history")
 }
 
-describe("answer feed", () => {
+describe("answer history", () => {
   it("restores every answer newest first with only the latest one expanded", async () => {
     window.localStorage.setItem("sotto:session-id", "session-saved")
     const { client } = await renderSessionApp({ attach: false })
@@ -239,7 +239,7 @@ describe("answer feed", () => {
     expect(within(cards[1]).queryByText("Первый ответ.")).not.toBeInTheDocument()
   })
 
-  it("streams the active answer above the feed and moves it into the feed when done", async () => {
+  it("streams the active answer above the history and moves it into the history when done", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -407,10 +407,12 @@ describe("answer feed", () => {
     expect(card).toHaveAttribute("data-status", "error")
     expect(within(card).getByText("Вопрос: Почему небо голубое?")).toBeInTheDocument()
     expect(card).toHaveTextContent("Не удалось получить ответ. Попробуйте ещё раз.")
-    expect(within(card).getByRole("button", { name: "Копировать" })).toBeDisabled()
+    expect(
+      within(card).queryByRole("button", { name: "Копировать" }),
+    ).not.toBeInTheDocument()
   })
 
-  it("turns a live model error into an error record in the feed", async () => {
+  it("turns a live model error into an error record in the history", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -442,7 +444,7 @@ describe("answer feed", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("clears the feed when a restored session reports an empty history", async () => {
+  it("clears the history when a restored session reports an empty history", async () => {
     window.localStorage.setItem("sotto:session-id", "session-saved")
     const { client } = await renderSessionApp({ attach: false })
     await restoreHistory(
@@ -471,7 +473,7 @@ describe("answer feed", () => {
     expect(screen.getByText("Ответы появятся здесь.")).toBeInTheDocument()
   })
 
-  it("clears the feed when a new session starts or the old one is reset", async () => {
+  it("clears the history when a new session starts or the old one is reset", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 

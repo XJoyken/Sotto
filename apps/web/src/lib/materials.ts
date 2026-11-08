@@ -64,6 +64,13 @@ export function formatMaterialSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
 }
 
+export function materialPreviewPlaceholder(
+  hasPreview: boolean,
+  previewFailed: boolean,
+): string {
+  return hasPreview && !previewFailed ? "Загружаем превью…" : "Превью нет"
+}
+
 export function isPhotoFile(file: File): boolean {
   return PHOTO_EXTENSIONS.has(extensionOf(file.name))
 }

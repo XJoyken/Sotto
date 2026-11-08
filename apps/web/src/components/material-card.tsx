@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react"
 
-import { MaterialPreview } from "@/components/material-preview"
+import { MaterialViewer } from "@/components/material-viewer"
 import { Badge } from "@/components/ui/badge"
 import {
   formatMaterialSize,
+  materialPreviewPlaceholder,
   materialTypeLabel,
   type MaterialFile,
 } from "@/lib/materials"
@@ -137,8 +138,7 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
     }
   }, [file.id, hasPreview, sessionId])
 
-  const placeholder =
-    hasPreview && !previewFailed ? "Загружаем превью…" : "Превью нет"
+  const placeholder = materialPreviewPlaceholder(hasPreview, previewFailed)
 
   return (
     <li
@@ -210,13 +210,13 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
         type="button"
         onClick={() => onRemove(file.id)}
         aria-label={`Удалить ${file.name}`}
-        className="absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-base leading-none text-destructive/70 opacity-0 shadow-sm transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 group-hover:opacity-100"
+        className="pointer-events-none absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-base leading-none text-destructive/70 opacity-0 shadow-sm transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 group-hover:pointer-events-auto group-hover:opacity-100"
       >
         <span aria-hidden="true">×</span>
       </button>
 
       {previewOpen && (
-        <MaterialPreview
+        <MaterialViewer
           file={file}
           sessionId={sessionId}
           previewUrl={previewUrl}

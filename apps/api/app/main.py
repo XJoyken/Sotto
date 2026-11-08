@@ -5,7 +5,6 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
 from time import perf_counter
 from urllib.parse import quote, unquote
 from uuid import uuid4
@@ -23,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
 from app import __version__
-from app.answers import AnswerRecord, AnswerStatus
+from app.answers import AnswerOutcome, AnswerRecord
 from app.asr import ASRProvider
 from app.audio import AudioConfig, SileroVAD
 from app.config import Settings, build_asr_provider, build_llm_provider
@@ -62,15 +61,6 @@ MAX_AUDIO_FRAME_BYTES = 64 * 1024
 LLM_FAILURE_MESSAGE = "Не удалось получить ответ. Попробуйте ещё раз."
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class AnswerOutcome:
-    """Finished answer attempt handed to the session history."""
-
-    status: AnswerStatus
-    text: str | None = None
-    error: str | None = None
 
 
 class HealthResponse(BaseModel):
@@ -324,12 +314,10 @@ def create_app(
 
             def record_outcome(outcome: AnswerOutcome) -> None:
                 session.answers.add(
-                    AnswerRecord(
+                    AnswerRecord.from_outcome(
                         answer_id=answer_id,
                         question=question,
-                        status=outcome.status,
-                        text=outcome.text,
-                        error=outcome.error,
+                        outcome=outcome,
                         created_at=resolved_clock.now(),
                     )
                 )
@@ -446,14 +434,7 @@ def create_app(
                 AnswerHistoryEvent(
                     type="answer.history",
                     answers=[
-                        AnswerRecordPayload(
-                            answer_id=record.answer_id,
-                            question=record.question,
-                            status=record.status,
-                            text=record.text,
-                            error=record.error,
-                            created_at=record.created_at,
-                        )
+                        AnswerRecordPayload.from_record(record)
                         for record in session.answers.records
                     ],
                 )

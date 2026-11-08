@@ -3,11 +3,12 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type DragEvent,
 } from "react"
 
-import { AnswerFeed, type StreamingAnswer } from "@/components/answer-feed"
+import { AnswerHistory, type StreamingAnswer } from "@/components/answer-history"
 import { Badge } from "@/components/ui/badge"
 import {
   Card,
@@ -28,7 +29,7 @@ import {
   type MaterialsResponse,
   prepareMaterials,
 } from "@/lib/materials"
-import { addPendingQuestion, takePendingBatch } from "@/lib/pendingQuestions"
+import { addUnansweredQuestion, takeLatestUnansweredBatch } from "@/lib/unansweredQuestions"
 import {
   AUTO_ANSWER_DEDUP_MS,
   focusQuestion,
@@ -211,6 +212,47 @@ function sortAnswersNewestFirst(entries: AnswerRecord[]): AnswerRecord[] {
   })
 }
 
+type StreamingAnswerStore = {
+  get: () => StreamingAnswer | null
+  set: (answer: StreamingAnswer | null) => void
+  subscribe: (listener: () => void) => () => void
+}
+
+/**
+ * The store is the only stored streaming answer. Every write goes through set,
+ * which notifies the subscribed App render, so no second state copy can drift.
+ */
+function createStreamingAnswerStore(): StreamingAnswerStore {
+  let answer: StreamingAnswer | null = null
+  const listeners = new Set<() => void>()
+
+  return {
+    get: () => answer,
+    set: (next) => {
+      answer = next
+      for (const listener of listeners) {
+        listener()
+      }
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+function useStreamingAnswer() {
+  const [store] = useState(createStreamingAnswerStore)
+  const streamingAnswer = useSyncExternalStore(store.subscribe, store.get)
+  return {
+    streamingAnswer,
+    streamingAnswerStore: store,
+    setStreamingAnswer: store.set,
+  }
+}
+
 export function App({
   createSessionClient = () => new WebSocketSessionClient(),
   createAudioCapture = () => new MicrophoneAudioCapture(),
@@ -229,15 +271,14 @@ export function App({
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
   const [question, setQuestion] = useState("")
   const [answers, setAnswers] = useState<AnswerRecord[]>([])
-  const [streamingAnswer, setStreamingAnswer] = useState<StreamingAnswer | null>(
-    null,
-  )
+  const { streamingAnswer, streamingAnswerStore, setStreamingAnswer } =
+    useStreamingAnswer()
   const [expandedAnswerIds, setExpandedAnswerIds] = useState<Set<string>>(
     () => new Set(),
   )
   const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null)
   const [answerPreparing, setAnswerPreparing] = useState(false)
-  const [pendingQuestions, setPendingQuestions] = useState<string[]>([])
+  const [unansweredQuestions, setUnansweredQuestions] = useState<string[]>([])
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
@@ -267,7 +308,6 @@ export function App({
   const captureRunningRef = useRef(false)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const autoAnswerEnabledRef = useRef(autoAnswerEnabled)
-  const answerRef = useRef<StreamingAnswer | null>(null)
   const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
   const answerRequestInFlightRef = useRef(false)
   const finalSegmentsRef = useRef(new Set<string>())
@@ -285,23 +325,18 @@ export function App({
     setCopiedAnswerId(null)
   }, [])
 
-  const clearAnswerFeed = useCallback(() => {
+  const clearAnswerHistory = useCallback(() => {
     setAnswers([])
     setExpandedAnswerIds(new Set())
     setCopiedAnswerId(null)
   }, [])
 
-  const clearPendingQuestions = useCallback(() => {
-    setPendingQuestions([])
-  }, [])
-
   const clearAnswers = useCallback(() => {
-    answerRef.current = null
     setStreamingAnswer(null)
     setAnswerPreparing(false)
     answerRequestInFlightRef.current = false
-    clearAnswerFeed()
-  }, [clearAnswerFeed])
+    clearAnswerHistory()
+  }, [clearAnswerHistory, setStreamingAnswer])
 
   const stopCapture = useCallback(() => {
     desiredRecordingRef.current = false
@@ -426,7 +461,7 @@ export function App({
     setResetConfirmOpen(false)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
-    clearPendingQuestions()
+    setUnansweredQuestions([])
     clearAnswers()
     updatePhase("connecting")
     if (client.getStatus() === "open") {
@@ -434,7 +469,7 @@ export function App({
     } else {
       client.connect()
     }
-  }, [clearAnswers, clearPendingQuestions, client, sendStart, updatePhase])
+  }, [clearAnswers, client, sendStart, updatePhase])
 
   useEffect(() => {
     const unsubscribeStatus = client.onStatusChange((status) => {
@@ -462,8 +497,8 @@ export function App({
           setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          clearPendingQuestions()
-          const activeAnswer = answerRef.current
+          setUnansweredQuestions([])
+          const activeAnswer = streamingAnswerStore.get()
           if (activeAnswer !== null) {
             recordAnswer({
               answerId: activeAnswer.answerId,
@@ -473,7 +508,6 @@ export function App({
               error: "Соединение потеряно.",
               createdAt: new Date().toISOString(),
             })
-            answerRef.current = null
             setStreamingAnswer(null)
           }
         }
@@ -503,9 +537,9 @@ export function App({
           contextRef.current = hasPendingContext ? pendingContext : serverContext
           syncedContextRef.current = serverContext
           if (event.restored) {
-            clearAnswerFeed()
+            clearAnswerHistory()
           } else {
-            clearPendingQuestions()
+            setUnansweredQuestions([])
             clearAnswers()
           }
           if (hasPendingContext) {
@@ -541,7 +575,7 @@ export function App({
           setAnswers(ordered)
           setExpandedAnswerIds(
             new Set(
-              answerRef.current === null && ordered.length > 0
+              streamingAnswerStore.get() === null && ordered.length > 0
                 ? [ordered[0].answerId]
                 : [],
             ),
@@ -580,7 +614,7 @@ export function App({
               !alreadyFinal &&
               autoAnswerEnabledRef.current &&
               phaseRef.current === "active" &&
-              answerRef.current === null &&
+              streamingAnswerStore.get() === null &&
               !answerRequestInFlightRef.current &&
               (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
             if (focusedQuestion !== null && shouldAutoAnswer) {
@@ -591,8 +625,8 @@ export function App({
               setCopiedAnswerId(null)
               client.send({ type: "answer.request", question: focusedQuestion })
             } else if (focusedQuestion !== null && !alreadyFinal) {
-              setPendingQuestions((previous) =>
-                addPendingQuestion(previous, focusedQuestion),
+              setUnansweredQuestions((previous) =>
+                addUnansweredQuestion(previous, focusedQuestion),
               )
             }
           }
@@ -626,7 +660,7 @@ export function App({
           setMaterialError(null)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          clearPendingQuestions()
+          setUnansweredQuestions([])
           clearAnswers()
           break
         case "answer.started": {
@@ -638,20 +672,18 @@ export function App({
           }
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          answerRef.current = startedAnswer
           setStreamingAnswer(startedAnswer)
           setExpandedAnswerIds(new Set())
           setCopiedAnswerId(null)
           break
         }
         case "answer.delta": {
-          const activeAnswer = answerRef.current
+          const activeAnswer = streamingAnswerStore.get()
           if (activeAnswer !== null && activeAnswer.answerId === event.answerId) {
             const next = {
               ...activeAnswer,
               text: activeAnswer.text + event.text,
             }
-            answerRef.current = next
             setStreamingAnswer(next)
           }
           break
@@ -659,8 +691,7 @@ export function App({
         case "answer.done": {
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          const activeAnswer = answerRef.current
-          answerRef.current = null
+          const activeAnswer = streamingAnswerStore.get()
           setStreamingAnswer(null)
           if (activeAnswer !== null && activeAnswer.answerId === event.answerId) {
             recordAnswer({
@@ -686,8 +717,7 @@ export function App({
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
           if (event.code === "llm_failed") {
-            const activeAnswer = answerRef.current
-            answerRef.current = null
+            const activeAnswer = streamingAnswerStore.get()
             setStreamingAnswer(null)
             if (activeAnswer !== null) {
               recordAnswer({
@@ -722,15 +752,16 @@ export function App({
     }
   }, [
     attachSession,
-    clearAnswerFeed,
+    clearAnswerHistory,
     clearAnswers,
-    clearPendingQuestions,
     client,
     loadSessionMaterials,
     recordAnswer,
     recoverMissingSession,
     sendContextUpdate,
+    setStreamingAnswer,
     stopCapture,
+    streamingAnswerStore,
     updatePhase,
   ])
 
@@ -748,10 +779,6 @@ export function App({
   useEffect(() => {
     autoAnswerEnabledRef.current = autoAnswerEnabled
   }, [autoAnswerEnabled])
-
-  useEffect(() => {
-    answerRef.current = streamingAnswer
-  }, [streamingAnswer])
 
   useEffect(() => {
     materialFilesRef.current = materialFiles
@@ -805,7 +832,7 @@ export function App({
     if (
       !isSessionAlive(phaseRef.current) ||
       answerRequestInFlightRef.current ||
-      answerRef.current !== null
+      streamingAnswerStore.get() !== null
     ) {
       return
     }
@@ -814,10 +841,10 @@ export function App({
     if (trimmed !== "") {
       questionText = trimmed
     } else {
-      const batch = takePendingBatch(pendingQuestions)
+      const batch = takeLatestUnansweredBatch(unansweredQuestions)
       if (batch !== null) {
         questionText = batch.question
-        setPendingQuestions(batch.remaining)
+        setUnansweredQuestions(batch.remaining)
       } else {
         const transcriptTail = lastSentences(
           transcript.map((entry) => entry.text),
@@ -1104,7 +1131,7 @@ export function App({
     setBrowserNotice(null)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
-    clearPendingQuestions()
+    setUnansweredQuestions([])
     updatePhase("connecting")
     if (sessionIdRef.current === null) {
       if (client.getStatus() === "open") {
@@ -1528,13 +1555,13 @@ export function App({
                 placeholder="Например: что такое машинное обучение?"
                 className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
-              {pendingQuestions.length > 0 && (
+              {unansweredQuestions.length > 0 && (
                 <p
-                  data-testid="pending-questions-count"
+                  data-testid="unanswered-questions-count"
                   aria-live="polite"
                   className="text-sm font-medium"
                 >
-                  Вопросов без ответа: {pendingQuestions.length}
+                  Вопросов без ответа: {unansweredQuestions.length}
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-3">
@@ -1553,7 +1580,7 @@ export function App({
                 )}
               </div>
               <p id="question-hint" className="text-xs text-muted-foreground">
-                {pendingQuestions.length > 0
+                {unansweredQuestions.length > 0
                   ? "Если поле пустое, ассистент ответит на вопросы без ответа: не больше трёх за раз."
                   : "Если поле пустое, ассистент ответит по последним двум предложениям стенограммы."}
               </p>
@@ -1571,7 +1598,7 @@ export function App({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <AnswerFeed
+            <AnswerHistory
               streaming={streamingAnswer}
               answers={answers}
               expandedAnswerIds={expandedAnswerIds}
