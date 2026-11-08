@@ -10,6 +10,14 @@ class LLMError(Exception):
     """Raised when the answer provider cannot produce a response."""
 
 
+class LLMRateLimited(LLMError):
+    """The provider rejected the request because of a quota or rate limit."""
+
+
+class LLMUnavailable(LLMError):
+    """The provider timed out, lost the connection or returned a server error."""
+
+
 @dataclass(frozen=True)
 class LLMCall:
     question: str

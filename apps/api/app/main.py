@@ -409,13 +409,14 @@ async def _stream_llm_answer(
                 )
             )
     except Exception:
+        used_model = getattr(provider, "last_used_model", None) or provider.model
         logger.exception(
             "llm failed session=%s answer=%s provider=%s model=%s "
             "first_token_ms=%.1f total_ms=%.1f chars=%d",
             session_id,
             answer_id,
             provider.provider_name,
-            provider.model,
+            used_model,
             first_token_ms if first_token_ms is not None else -1.0,
             (perf_counter() - started) * 1000,
             sum(len(part) for part in parts),
@@ -430,13 +431,14 @@ async def _stream_llm_answer(
         return
 
     text = "".join(parts)
+    used_model = getattr(provider, "last_used_model", None) or provider.model
     logger.info(
         "answer stream session=%s answer=%s provider=%s model=%s "
         "first_token_ms=%.1f total_ms=%.1f chars=%d",
         session_id,
         answer_id,
         provider.provider_name,
-        provider.model,
+        used_model,
         first_token_ms if first_token_ms is not None else -1.0,
         (perf_counter() - started) * 1000,
         len(text),

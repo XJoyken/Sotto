@@ -7,9 +7,12 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.asr import ASRProvider, FakeASR
+from app.fallback import FallbackLLM
 from app.gemini_llm import GeminiLLM
 from app.groq_asr import GroqASR
 from app.llm import FakeLLM, LLMProvider
+
+NO_THINKING_MODELS = frozenset({"gemini-3.5-flash-lite"})
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -31,7 +34,8 @@ class Settings(BaseSettings):
 
     llm_provider: Literal["fake", "gemini"] = "fake"
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_fallback_models: str = "gemini-3.6-flash,gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = 60.0
 
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -77,8 +81,23 @@ def build_llm_provider(settings: Settings) -> LLMProvider:
             "Set GEMINI_API_KEY in the environment or in the repository .env file."
         )
 
-    return GeminiLLM(
-        api_key=api_key,
-        model=settings.gemini_model,
-        timeout_seconds=settings.gemini_timeout_seconds,
+    models = list(
+        dict.fromkeys(
+            model.strip()
+            for model in [
+                settings.gemini_model,
+                *settings.gemini_fallback_models.split(","),
+            ]
+            if model.strip()
+        )
     )
+    providers: list[LLMProvider] = [
+        GeminiLLM(
+            api_key=api_key,
+            model=model,
+            timeout_seconds=settings.gemini_timeout_seconds,
+            thinking_budget=None if model in NO_THINKING_MODELS else 0,
+        )
+        for model in models
+    ]
+    return FallbackLLM(providers)
