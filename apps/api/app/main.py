@@ -46,7 +46,7 @@ from app.events import (
     TranscriptFinalEvent,
     client_event_adapter,
 )
-from app.gemini_llm import SLIDES_PROMPT_HEADER
+from app.gemini_llm import MATERIALS_PROMPT_HEADER
 from app.llm import LLMImage, LLMProvider
 from app.logging import configure_logging
 from app.materials import MAX_FILE_BYTES, MaterialError, MaterialFile, MaterialKind
@@ -583,7 +583,7 @@ def create_app(
                     materials_excerpt = session.materials.prompt_excerpt()
                     if materials_excerpt:
                         lecture_context = (
-                            f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{materials_excerpt}"
+                            f"{lecture_context}\n\n{MATERIALS_PROMPT_HEADER}\n{materials_excerpt}"
                         ).strip()
                     transcript_excerpt = session.transcript.excerpt_last_minutes()
                     images = tuple(
