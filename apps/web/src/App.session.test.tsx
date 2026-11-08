@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { App } from "./App"
@@ -276,6 +276,158 @@ describe("session UI with a fake SessionClient", () => {
       "data-status",
       "final",
     )
+  })
+
+  it("sends the typed question and streams the answer into the card", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+      target: { value: "  Что такое ML?  " },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "answer.request",
+      question: "Что такое ML?",
+    })
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-1",
+        question: "Что такое ML?",
+      }),
+    )
+    act(() =>
+      client.emit({ type: "answer.delta", answerId: "answer-1", text: "Это " }),
+    )
+    act(() =>
+      client.emit({ type: "answer.delta", answerId: "answer-1", text: "ответ." }),
+    )
+
+    const answer = screen.getByTestId("answer")
+    expect(answer).toHaveAttribute("data-status", "streaming")
+    expect(answer).toHaveTextContent("Это ответ.")
+    expect(answer).toHaveTextContent("Вопрос: Что такое ML?")
+    expect(answer.querySelector('[aria-live="polite"]')).not.toBeNull()
+    expect(screen.getByRole("button", { name: "Ответить" })).toBeDisabled()
+
+    act(() =>
+      client.emit({ type: "answer.done", answerId: "answer-1", text: "Это ответ." }),
+    )
+
+    expect(answer).toHaveAttribute("data-status", "done")
+    expect(screen.getByRole("button", { name: "Ответить" })).toBeEnabled()
+  })
+
+  it("asks about the last final phrase when the input is empty", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.click(screen.getByRole("button", { name: "Ответить сейчас" }))
+
+    expect(client.sentEvents.at(-1)).toEqual({ type: "answer.request" })
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-2",
+        question: "Последняя фраза лекции.",
+      }),
+    )
+    expect(screen.getByTestId("answer")).toHaveTextContent(
+      "Вопрос: Последняя фраза лекции.",
+    )
+  })
+
+  it("copies and closes the answer card", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-3",
+        question: "Вопрос",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "answer.done",
+        answerId: "answer-3",
+        text: "Полный ответ.",
+      }),
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Копировать" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Полный ответ."))
+    expect(screen.getByRole("button", { name: "Скопировано" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть" }))
+    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
+    expect(screen.getByText("Ответ появится здесь.")).toBeInTheDocument()
+  })
+
+  it("shows an LLM error in the card and retries the same request", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+      target: { value: "Почему небо голубое?" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-4",
+        question: "Почему небо голубое?",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "error",
+        code: "llm_failed",
+        message: "Не удалось получить ответ.",
+        recoverable: true,
+      }),
+    )
+
+    const answer = screen.getByTestId("answer")
+    expect(answer).toHaveAttribute("data-status", "error")
+    expect(within(answer).getByRole("alert")).toHaveTextContent(
+      "Не удалось получить ответ.",
+    )
+    expect(screen.getAllByRole("alert")).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }))
+
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "answer.request",
+      question: "Почему небо голубое?",
+    })
+  })
+
+  it("shows no_question as a banner without creating an answer card", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "error",
+        code: "no_question",
+        message: "Введите вопрос или дождитесь финальной фразы лекции.",
+        recoverable: true,
+      }),
+    )
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Введите вопрос")
+    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
   })
 
   it("stops the session, releases the microphone, and shows the ended status", async () => {

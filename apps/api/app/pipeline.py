@@ -17,6 +17,7 @@ from app.events import (
     TranscriptFinalEvent,
     TranscriptPartialEvent,
 )
+from app.transcript import SessionTranscript, TranscriptLine
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,7 @@ class AudioPipeline:
         vad_factory: VADFactory,
         asr: ASRProvider,
         context: str | None,
+        transcript: SessionTranscript,
         send_event: SendEvent,
     ) -> None:
         self._session_id = session_id
@@ -96,6 +98,7 @@ class AudioPipeline:
         self._vad: VAD | None = None
         self._asr = asr
         self._prompt = context[:ASR_PROMPT_MAX_CHARS] if context else None
+        self._transcript = transcript
         self._send_event = send_event
 
         self._frames: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -328,6 +331,14 @@ class AudioPipeline:
             if isinstance(item, SegmentFinalize):
                 text = segment_texts.pop(item.segment_id, "")
                 if text:
+                    self._transcript.add_final(
+                        TranscriptLine(
+                            segment_id=item.segment_id,
+                            text=text,
+                            start_ms=item.start_ms,
+                            end_ms=item.end_ms,
+                        )
+                    )
                     await self._send_event(
                         TranscriptFinalEvent(
                             type="transcript.final",
