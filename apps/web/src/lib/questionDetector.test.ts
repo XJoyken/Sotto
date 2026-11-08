@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest"
 
-import { MAX_QUESTION_CHARS, looksLikeQuestion } from "./questionDetector"
+import {
+  MAX_QUESTION_CHARS,
+  focusQuestion,
+  lastSentences,
+  looksLikeQuestion,
+} from "./questionDetector"
 
 describe("looksLikeQuestion", () => {
   it("detects a question mark", () => {
@@ -27,5 +32,75 @@ describe("looksLikeQuestion", () => {
   it("rejects overly long phrases", () => {
     expect(looksLikeQuestion(`${"почему ".repeat(50)}?`)).toBe(false)
     expect(looksLikeQuestion("a".repeat(MAX_QUESTION_CHARS + 1))).toBe(false)
+  })
+})
+
+describe("focusQuestion", () => {
+  it("returns the question sentence from the end of a long phrase", () => {
+    const phrase =
+      "Сегодня мы разобрали машинное обучение. Нейронные сети состоят из слоёв. " +
+      "Почему небо голубое?"
+
+    expect(focusQuestion(phrase)).toBe("Почему небо голубое?")
+  })
+
+  it("returns a short question without the surrounding lecture text", () => {
+    expect(focusQuestion("  Почему небо голубое?  ")).toBe("Почему небо голубое?")
+    expect(focusQuestion("Как работает нейронная сеть")).toBe(
+      "Как работает нейронная сеть",
+    )
+  })
+
+  it("adds the previous sentence when the question is too short to stand alone", () => {
+    expect(focusQuestion("Мы обсуждали рассеяние света. Почему?")).toBe(
+      "Мы обсуждали рассеяние света. Почему?",
+    )
+  })
+
+  it("keeps a standalone question without the previous sentence", () => {
+    expect(focusQuestion("Мы обсуждали рассеяние света. Почему небо голубое?")).toBe(
+      "Почему небо голубое?",
+    )
+  })
+
+  it("finds a question before a trailing remark", () => {
+    expect(focusQuestion("Почему небо голубое? Запишите это.")).toBe(
+      "Почему небо голубое?",
+    )
+  })
+
+  it("ignores a question that is older than the last two sentences", () => {
+    expect(
+      focusQuestion(
+        "Как работает сеть? Сегодня мы разобрали машинное обучение. " +
+          "Нейронные сети состоят из слоёв.",
+      ),
+    ).toBeNull()
+  })
+
+  it("ignores ordinary lecture statements and empty text", () => {
+    expect(focusQuestion("Сегодня мы разберём машинное обучение.")).toBeNull()
+    expect(focusQuestion("")).toBeNull()
+    expect(focusQuestion("   ")).toBeNull()
+  })
+})
+
+describe("lastSentences", () => {
+  it("returns the last two sentences across transcript phrases", () => {
+    expect(
+      lastSentences(["Первая фраза. Вторая фраза.", "Третья фраза."]),
+    ).toBe("Вторая фраза. Третья фраза.")
+  })
+
+  it("keeps the order and punctuation of the latest sentences", () => {
+    expect(lastSentences(["Это первая. Это вторая! Это третья?"])).toBe(
+      "Это вторая! Это третья?",
+    )
+  })
+
+  it("returns all sentences when there are fewer than two", () => {
+    expect(lastSentences(["Единственная фраза."])).toBe("Единственная фраза.")
+    expect(lastSentences([])).toBe("")
+    expect(lastSentences(["", "   "])).toBe("")
   })
 })

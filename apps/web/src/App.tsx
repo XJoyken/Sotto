@@ -13,7 +13,8 @@ import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
 import {
   AUTO_ANSWER_DEDUP_MS,
-  looksLikeQuestion,
+  focusQuestion,
+  lastSentences,
 } from "@/lib/questionDetector"
 import {
   WebSocketSessionClient,
@@ -482,7 +483,7 @@ export function App({
             }),
           )
           {
-            const trimmed = event.text.trim()
+            const focusedQuestion = focusQuestion(event.text)
             const lastAuto = lastAutoQuestionRef.current
             const now = Date.now()
             if (
@@ -491,17 +492,17 @@ export function App({
               phaseRef.current === "active" &&
               answerRef.current?.status !== "streaming" &&
               !answerRequestInFlightRef.current &&
-              looksLikeQuestion(trimmed) &&
+              focusedQuestion !== null &&
               (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
             ) {
               lastAutoQuestionRef.current = { at: now }
               answerRequestInFlightRef.current = true
               setAnswerPreparing(true)
-              setLastAnswerRequest({ question: trimmed })
+              setLastAnswerRequest({ question: focusedQuestion })
               setErrorMessage(null)
               setAnswer(null)
               setCopied(false)
-              client.send({ type: "answer.request", question: trimmed })
+              client.send({ type: "answer.request", question: focusedQuestion })
             }
           }
           break
@@ -691,7 +692,14 @@ export function App({
       return
     }
     const trimmed = question.trim()
-    const request: AnswerRequest = trimmed === "" ? {} : { question: trimmed }
+    const transcriptTail =
+      trimmed === "" ? lastSentences(transcript.map((entry) => entry.text)) : ""
+    const request: AnswerRequest =
+      trimmed !== ""
+        ? { question: trimmed }
+        : transcriptTail !== ""
+          ? { question: transcriptTail }
+          : {}
     setLastAnswerRequest(request)
     setErrorMessage(null)
     setAnswer(null)
@@ -1360,7 +1368,7 @@ export function App({
                 )}
               </div>
               <p id="question-hint" className="text-xs text-muted-foreground">
-                Если поле пустое, ассистент ответит по последним предложениям
+                Если поле пустое, ассистент ответит по последним двум предложениям
                 стенограммы.
               </p>
             </div>

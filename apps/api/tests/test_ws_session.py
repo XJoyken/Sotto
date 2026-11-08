@@ -129,6 +129,47 @@ def test_session_stop_pauses_recording_and_keeps_the_session() -> None:
     assert "[0:00] Фраза на паузе." in llm.calls[0].transcript_excerpt
 
 
+def test_answer_request_without_a_question_uses_the_last_two_transcript_sentences() -> None:
+    clock = FakeClock()
+    llm = FakeLLM()
+    app = create_app(
+        clock=clock,
+        sweeper_interval_seconds=None,
+        llm_provider=llm,
+    )
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "session.start"})
+        started = receive_event(socket)
+        assert isinstance(started, SessionStartedEvent)
+        stored = app.state.session_manager.get(started.session_id)
+        assert stored is not None
+        stored.transcript.add_final(
+            TranscriptLine(
+                segment_id="segment-1",
+                text="Первый вывод. Второй вывод.",
+                start_ms=0,
+                end_ms=1_000,
+            )
+        )
+        stored.transcript.add_final(
+            TranscriptLine(
+                segment_id="segment-2",
+                text="Третий вывод.",
+                start_ms=2_000,
+                end_ms=3_000,
+            )
+        )
+
+        socket.send_json({"type": "answer.request"})
+        answer_events = receive_until_answer_done(socket)
+
+    answer_started = answer_events[0]
+    assert isinstance(answer_started, AnswerStartedEvent)
+    assert answer_started.question == "Второй вывод. Третий вывод."
+    assert llm.calls[0].question == "Второй вывод. Третий вывод."
+
+
 def test_disconnect_keeps_the_session_and_resume_returns_its_transcript() -> None:
     clock = FakeClock()
     llm = FakeLLM()

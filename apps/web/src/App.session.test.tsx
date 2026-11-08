@@ -700,24 +700,55 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
   })
 
-  it("asks about the last transcript sentences when the input is empty", async () => {
+  it("asks with the last two transcript sentences when the input is empty", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Мы разобрали первую тему. Мы разобрали вторую тему.",
+        startMs: 1_000,
+        endMs: 3_000,
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-2",
+        text: "Лекция закончилась.",
+        startMs: 4_000,
+        endMs: 5_000,
+      }),
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "answer.request",
+      question: "Мы разобрали вторую тему. Лекция закончилась.",
+    })
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-2",
+        question: "Мы разобрали вторую тему. Лекция закончилась.",
+      }),
+    )
+    expect(screen.getByTestId("answer")).toHaveTextContent(
+      "Вопрос: Мы разобрали вторую тему. Лекция закончилась.",
+    )
+  })
+
+  it("asks without a question when the transcript is still empty", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
     fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
 
     expect(client.sentEvents.at(-1)).toEqual({ type: "answer.request" })
-
-    act(() =>
-      client.emit({
-        type: "answer.started",
-        answerId: "answer-2",
-        question: "Последняя фраза лекции.",
-      }),
-    )
-    expect(screen.getByTestId("answer")).toHaveTextContent(
-      "Вопрос: Последняя фраза лекции.",
-    )
   })
 
   it("shows one clear question card with the auto-answer toggle and the empty-field hint", async () => {
@@ -730,7 +761,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
     expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
     expect(
-      screen.getByText(/последним предложениям стенограммы/i),
+      screen.getByText(/последним двум предложениям стенограммы/i),
     ).toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: "Ответить" }),
@@ -1111,6 +1142,32 @@ describe("session UI with a fake SessionClient", () => {
     expect(client.sentEvents).toContainEqual({
       type: "answer.request",
       question: "Почему небо голубое?",
+    })
+  })
+
+  it("auto-asks only the question sentence from a long final phrase", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-long-q",
+        text:
+          "Сегодня мы разобрали рассеяние света. Нейронные сети состоят из слоёв. " +
+          "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(client.sentEvents).toContainEqual({
+      type: "answer.request",
+      question: "Почему небо голубое?",
+    })
+    expect(client.sentEvents).not.toContainEqual({
+      type: "answer.request",
+      question: expect.stringContaining("Сегодня мы разобрали"),
     })
   })
 
