@@ -2,8 +2,9 @@
 
 Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answers
 questions from the lecture context. This repository currently contains the walking-skeleton
-foundation plus the typed WebSocket session contract: a web app, an API, shared JSON fixtures,
-shared root commands, and CI. Audio capture, ASR, and LLM integrations arrive in later tickets.
+foundation, the typed WebSocket session contract, and the audio-to-transcript pipeline: a web
+app, an API, shared JSON fixtures, shared root commands, and CI. ASR is still a deterministic
+fake; real Groq ASR and LLM answers arrive in later tickets.
 
 ## Prerequisites
 
@@ -49,8 +50,11 @@ This starts both processes and streams their logs:
 In development Vite proxies both `/api` and the WebSocket endpoint `/ws` to the API, so the
 browser talks to a single origin (no CORS or mixed content). The home page requests
 `/api/health` and shows the API status and version returned by the real endpoint. The session
-card opens `/ws`, starts an in-memory lecture session, sends the optional lecture context, and
-stops the session again. Stopping either process stops both (`concurrently --kill-others`).
+card asks for microphone permission, opens `/ws`, starts an in-memory lecture session, sends the
+optional lecture context, and streams 16 kHz mono PCM16 frames while the session is active.
+Silero VAD drops silence, the server chunks speech, and the fake ASR provider returns
+`transcript.partial` events that appear in the transcript card. Stopping either process stops
+both (`concurrently --kill-others`).
 
 ## Root commands
 

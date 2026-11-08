@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { App } from "./App"
+import { FakeAudioCapture } from "./test/fakeAudioCapture"
 import { FakeSessionClient } from "./test/fakeSessionClient"
 import { loadServerFixture } from "./test/fixtures"
 
@@ -20,32 +21,51 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function renderSessionApp(): Promise<FakeSessionClient> {
+type RenderedSession = {
+  client: FakeSessionClient
+  capture: FakeAudioCapture
+}
+
+async function renderSessionApp(): Promise<RenderedSession> {
   const client = new FakeSessionClient()
-  render(<App createSessionClient={() => client} />)
+  const capture = new FakeAudioCapture()
+  render(<App createSessionClient={() => client} createAudioCapture={() => capture} />)
   await screen.findByText("работает")
-  return client
+  return { client, capture }
+}
+
+async function clickStart(): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+  })
 }
 
 async function startActiveSession(client: FakeSessionClient): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+  await clickStart()
   act(() => client.setStatus("open"))
   act(() => client.emit(loadServerFixture("session.started")))
   await screen.findByText("активна")
 }
 
 describe("session UI with a fake SessionClient", () => {
-  it("starts a session with the lecture context and shows active status", async () => {
-    const client = await renderSessionApp()
+  it("requests the microphone before connecting and starts with the lecture context", async () => {
+    const { client, capture } = await renderSessionApp()
 
     fireEvent.change(screen.getByLabelText("Контекст лекции"), {
       target: { value: "  Тема занятия  " },
     })
+    capture.manualStart = true
+
     fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+
+    expect(capture.startCalls).toBe(1)
+    expect(client.connectCalls).toBe(0)
+    expect(screen.getByText("запускается…")).toBeInTheDocument()
+
+    await act(async () => capture.resolve())
 
     expect(client.connectCalls).toBe(1)
     expect(screen.getByText("подключение…")).toBeInTheDocument()
-    expect(screen.getByText("запускается…")).toBeInTheDocument()
 
     act(() => client.setStatus("open"))
 
@@ -61,21 +81,113 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
-  it("starts without context when the field is empty", async () => {
-    const client = await renderSessionApp()
+  it("shows a clear Russian error and never connects when microphone permission is denied", async () => {
+    const { client, capture } = await renderSessionApp()
+    capture.failWith = new Error("Permission denied")
 
-    fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+    await clickStart()
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/микрофон/i)
+    expect(client.connectCalls).toBe(0)
+    expect(client.sentEvents).toEqual([])
+    expect(screen.getByText("не начата")).toBeInTheDocument()
+  })
+
+  it("starts without context when the field is empty", async () => {
+    const { client } = await renderSessionApp()
+
+    await clickStart()
     act(() => client.setStatus("open"))
 
     expect(client.sentEvents).toEqual([{ type: "session.start" }])
   })
 
-  it("stops the session and shows the ended status", async () => {
-    const client = await renderSessionApp()
+  it("sends captured audio frames only while the session is active", async () => {
+    const { client, capture } = await renderSessionApp()
+    await clickStart()
+    act(() => client.setStatus("open"))
+
+    const beforeStart = new Uint8Array([1, 1]).buffer
+    act(() => capture.emitFrame(beforeStart))
+    expect(client.sentAudio).toEqual([])
+
+    act(() => client.emit(loadServerFixture("session.started")))
+    await screen.findByText("активна")
+
+    const activeFrame = new Uint8Array([2, 2]).buffer
+    act(() => capture.emitFrame(activeFrame))
+
+    expect(client.sentAudio).toEqual([activeFrame])
+  })
+
+  it("renders transcript.partial with a timestamp and updates the entry by segmentId", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.partial",
+        segmentId: "segment-1",
+        text: "Первая версия фразы",
+        startMs: 65_000,
+        endMs: 70_000,
+      }),
+    )
+
+    expect(screen.getByText("Первая версия фразы")).toBeInTheDocument()
+    expect(screen.getByText("1:05")).toBeInTheDocument()
+    expect(screen.getByTestId("transcript")).toHaveAttribute("aria-live", "polite")
+
+    act(() =>
+      client.emit({
+        type: "transcript.partial",
+        segmentId: "segment-1",
+        text: "Обновлённая версия фразы",
+        startMs: 65_000,
+        endMs: 72_000,
+      }),
+    )
+
+    expect(screen.queryByText("Первая версия фразы")).not.toBeInTheDocument()
+    expect(screen.getByText("Обновлённая версия фразы")).toBeInTheDocument()
+  })
+
+  it("keeps separate transcript entries for different segments in timestamp order", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() => {
+      client.emit({
+        type: "transcript.partial",
+        segmentId: "segment-2",
+        text: "Вторая фраза",
+        startMs: 12_000,
+        endMs: 14_000,
+      })
+      client.emit({
+        type: "transcript.partial",
+        segmentId: "segment-1",
+        text: "Первая фраза",
+        startMs: 2_000,
+        endMs: 4_000,
+      })
+    })
+
+    const transcript = screen.getByTestId("transcript")
+    expect(transcript).toHaveTextContent("Первая фраза")
+    expect(transcript).toHaveTextContent("Вторая фраза")
+    expect(transcript.textContent?.indexOf("Первая фраза")).toBeLessThan(
+      transcript.textContent?.indexOf("Вторая фраза") ?? -1,
+    )
+  })
+
+  it("stops the session, releases the microphone, and shows the ended status", async () => {
+    const { client, capture } = await renderSessionApp()
     await startActiveSession(client)
 
     fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
 
+    expect(capture.stopCalls).toBe(1)
     expect(client.sentEvents.at(-1)).toEqual({ type: "session.stop" })
     expect(screen.getByText("завершается…")).toBeInTheDocument()
 
@@ -98,7 +210,7 @@ describe("session UI with a fake SessionClient", () => {
   })
 
   it("shows connection and session status changes and reports a lost connection", async () => {
-    const client = await renderSessionApp()
+    const { client, capture } = await renderSessionApp()
 
     expect(screen.getByText("не подключено")).toBeInTheDocument()
     expect(screen.getByText("не начата")).toBeInTheDocument()
@@ -109,7 +221,7 @@ describe("session UI with a fake SessionClient", () => {
     act(() => client.setStatus("open"))
     expect(screen.getByText("подключено")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "Начать сессию" }))
+    await clickStart()
     act(() => client.emit(loadServerFixture("session.started")))
     expect(screen.getByText("активна")).toBeInTheDocument()
 
@@ -118,10 +230,11 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByText("закрыто")).toBeInTheDocument()
     expect(screen.getByText("не начата")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent(/соединение потеряно/i)
+    expect(capture.stopCalls).toBe(1)
   })
 
   it("shows a server error without ending the active session", async () => {
-    const client = await renderSessionApp()
+    const { client } = await renderSessionApp()
     await startActiveSession(client)
 
     act(() => client.emit(loadServerFixture("error")))

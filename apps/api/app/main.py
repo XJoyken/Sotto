@@ -9,6 +9,8 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
 
 from app import __version__
+from app.asr import ASRProvider, FakeASR
+from app.audio import AudioConfig, SileroVAD
 from app.events import (
     MAX_CONTEXT_CHARS,
     AnswerRequestEvent,
@@ -22,7 +24,10 @@ from app.events import (
     SessionStopEvent,
     client_event_adapter,
 )
+from app.pipeline import AudioPipeline, VADFactory
 from app.sessions import Clock, SessionLimits, SessionManager, SystemClock
+
+MAX_AUDIO_FRAME_BYTES = 64 * 1024
 
 
 class HealthResponse(BaseModel):
@@ -30,13 +35,31 @@ class HealthResponse(BaseModel):
     version: str
 
 
+class EventSink:
+    """Serializes outbound events from the receive loop and the audio pipeline."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self._websocket = websocket
+        self._lock = asyncio.Lock()
+
+    async def send(self, event: ServerEvent) -> None:
+        async with self._lock:
+            await self._websocket.send_json(event.model_dump(mode="json"))
+
+
 def create_app(
     *,
     clock: Clock | None = None,
     limits: SessionLimits | None = None,
     sweeper_interval_seconds: float | None = 60.0,
+    vad_factory: VADFactory | None = None,
+    asr_provider: ASRProvider | None = None,
+    audio_config: AudioConfig | None = None,
 ) -> FastAPI:
     resolved_clock = clock if clock is not None else SystemClock()
+    resolved_vad_factory: VADFactory = vad_factory if vad_factory is not None else SileroVAD
+    resolved_asr = asr_provider if asr_provider is not None else FakeASR()
+    resolved_audio_config = audio_config if audio_config is not None else AudioConfig()
     session_manager = SessionManager(clock=resolved_clock, limits=limits)
 
     @asynccontextmanager
@@ -57,6 +80,9 @@ def create_app(
     app = FastAPI(title="Sotto API", version=__version__, lifespan=lifespan)
     app.state.session_manager = session_manager
     app.state.clock = resolved_clock
+    app.state.audio_config = resolved_audio_config
+    app.state.asr_provider = resolved_asr
+    app.state.vad_factory = resolved_vad_factory
 
     @app.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -65,39 +91,50 @@ def create_app(
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.accept()
+        sink = EventSink(websocket)
         session_id: str | None = None
+        pipeline: AudioPipeline | None = None
         try:
             while True:
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
                     break
 
+                raw_bytes = message.get("bytes")
+                if raw_bytes is not None:
+                    await _handle_audio_frame(
+                        raw_bytes,
+                        sink=sink,
+                        session_id=session_id,
+                        pipeline=pipeline,
+                        session_manager=session_manager,
+                    )
+                    continue
+
                 raw_text = message.get("text")
                 if raw_text is None:
-                    await _send_event(
-                        websocket,
+                    await sink.send(
                         _error(
                             code="invalid_audio",
-                            message="Аудио в этой версии ещё не поддерживается.",
+                            message="Ожидалось JSON-событие или аудиофрейм.",
                             recoverable=True,
-                        ),
+                        )
                     )
                     continue
 
                 try:
                     event = _decode_client_event(raw_text)
                 except json.JSONDecodeError:
-                    await _send_event(
-                        websocket,
+                    await sink.send(
                         _error(
                             code="invalid_event",
                             message="Не удалось разобрать JSON.",
                             recoverable=True,
-                        ),
+                        )
                     )
                     continue
                 except ValidationError as exc:
-                    await _send_event(websocket, _validation_error_event(exc))
+                    await sink.send(_validation_error_event(exc))
                     continue
 
                 if session_id is not None:
@@ -105,82 +142,135 @@ def create_app(
                     if session is None:
                         session_id = None
                     elif session_manager.is_over_duration_limit(session):
+                        if pipeline is not None:
+                            await pipeline.stop()
+                            pipeline = None
                         ended = session_manager.end(session_id)
                         session_id = None
-                        await _send_event(
-                            websocket,
+                        await sink.send(
                             _error(
                                 code="session_limit",
                                 message="Максимальная длительность сессии — 4 часа.",
                                 recoverable=False,
-                            ),
+                            )
                         )
                         if ended is not None:
-                            await _send_event(
-                                websocket,
+                            await sink.send(
                                 SessionEndedEvent(
                                     type="session.ended",
                                     session_id=ended.session.session_id,
                                     duration_ms=ended.duration_ms,
-                                ),
+                                )
                             )
                         continue
 
                 if isinstance(event, SessionStartEvent):
                     if session_id is not None:
-                        await _send_event(
-                            websocket,
+                        await sink.send(
                             _error(
                                 code="invalid_event",
                                 message="Сессия уже начата.",
                                 recoverable=True,
-                            ),
+                            )
                         )
                         continue
                     session = session_manager.start(event.context)
                     session_id = session.session_id
-                    await _send_event(
-                        websocket,
+                    await sink.send(
                         SessionStartedEvent(
                             type="session.started",
                             session_id=session.session_id,
                             started_at=session.started_at,
-                        ),
+                        )
                     )
+                    pipeline = AudioPipeline(
+                        config=resolved_audio_config,
+                        vad_factory=resolved_vad_factory,
+                        asr=resolved_asr,
+                        context=event.context,
+                        send_event=sink.send,
+                    )
+                    pipeline.start()
                 elif isinstance(event, SessionStopEvent):
-                    ended = session_manager.end(session_id) if session_id is not None else None
+                    if session_id is None:
+                        await sink.send(_not_started_error())
+                        continue
+                    if pipeline is not None:
+                        await pipeline.stop()
+                        pipeline = None
+                    ended = session_manager.end(session_id)
                     session_id = None
                     if ended is None:
-                        await _send_event(websocket, _not_started_error())
+                        await sink.send(_not_started_error())
                         continue
-                    await _send_event(
-                        websocket,
+                    await sink.send(
                         SessionEndedEvent(
                             type="session.ended",
                             session_id=ended.session.session_id,
                             duration_ms=ended.duration_ms,
-                        ),
+                        )
                     )
                 elif isinstance(event, AnswerRequestEvent):
                     if session_id is None:
-                        await _send_event(websocket, _not_started_error())
+                        await sink.send(_not_started_error())
                     else:
                         session_manager.touch(session_id)
-                        await _send_event(
-                            websocket,
+                        await sink.send(
                             _error(
                                 code="llm_failed",
                                 message="Ответы на вопросы появятся в следующем обновлении.",
                                 recoverable=True,
-                            ),
+                            )
                         )
         except WebSocketDisconnect:
             pass
         finally:
+            if pipeline is not None:
+                pipeline.cancel()
             if session_id is not None:
                 session_manager.end(session_id)
 
     return app
+
+
+async def _handle_audio_frame(
+    frame: bytes,
+    *,
+    sink: EventSink,
+    session_id: str | None,
+    pipeline: AudioPipeline | None,
+    session_manager: SessionManager,
+) -> None:
+    if session_id is None:
+        await sink.send(
+            _error(
+                code="invalid_audio",
+                message="Сначала начните сессию.",
+                recoverable=True,
+            )
+        )
+        return
+    if len(frame) > MAX_AUDIO_FRAME_BYTES:
+        await sink.send(
+            _error(
+                code="invalid_audio",
+                message="Аудиофрейм не должен превышать 64 КБ.",
+                recoverable=True,
+            )
+        )
+        return
+    if len(frame) % 2 != 0:
+        await sink.send(
+            _error(
+                code="invalid_audio",
+                message="Некорректный аудиофрейм: ожидается PCM16 little-endian.",
+                recoverable=True,
+            )
+        )
+        return
+    if pipeline is not None:
+        pipeline.feed(frame)
+    session_manager.touch(session_id)
 
 
 async def _sweep_sessions(manager: SessionManager, interval_seconds: float) -> None:
@@ -224,10 +314,6 @@ def _not_started_error() -> ErrorEvent:
         message="Сначала начните сессию.",
         recoverable=True,
     )
-
-
-async def _send_event(websocket: WebSocket, event: ServerEvent) -> None:
-    await websocket.send_json(event.model_dump(mode="json"))
 
 
 app = create_app()

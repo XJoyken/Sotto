@@ -1,0 +1,305 @@
+"""Per-session audio pipeline: PCM frames -> VAD windows -> speech chunks -> ASR."""
+
+import asyncio
+import logging
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from math import ceil
+from uuid import uuid4
+
+from app.asr import ASRProvider
+from app.audio import VAD, AudioConfig
+from app.events import ErrorEvent, ServerEvent, TranscriptPartialEvent
+
+logger = logging.getLogger(__name__)
+
+ASR_PROMPT_MAX_CHARS = 800
+ASR_QUEUE_MAX_CHUNKS = 2
+
+SendEvent = Callable[[ServerEvent], Awaitable[None]]
+VADFactory = Callable[[], VAD]
+
+
+@dataclass(frozen=True)
+class SpeechChunk:
+    segment_id: str
+    segment_start_ms: int
+    audio: bytes
+    start_ms: int
+    end_ms: int
+
+
+class AudioPipeline:
+    """Consumes one session's audio, detects speech and serializes ASR calls."""
+
+    def __init__(
+        self,
+        *,
+        config: AudioConfig,
+        vad_factory: VADFactory,
+        asr: ASRProvider,
+        context: str | None,
+        send_event: SendEvent,
+    ) -> None:
+        self._config = config
+        self._vad_factory = vad_factory
+        self._vad: VAD | None = None
+        self._asr = asr
+        self._prompt = context[:ASR_PROMPT_MAX_CHARS] if context else None
+        self._send_event = send_event
+
+        self._frames: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._chunks: asyncio.Queue[SpeechChunk | None] = asyncio.Queue(
+            maxsize=ASR_QUEUE_MAX_CHUNKS
+        )
+        self._ingest_task: asyncio.Task[None] | None = None
+        self._asr_task: asyncio.Task[None] | None = None
+        self._stopped = False
+
+        self._pre_roll_windows = (
+            ceil(config.pre_roll_ms / config.vad_window_ms) if config.pre_roll_ms else 0
+        )
+        self._hangover_samples = config.ms_to_samples(config.hangover_ms)
+        self._min_speech_samples = config.ms_to_samples(config.min_speech_ms)
+        self._chunk_samples = config.ms_to_samples(config.chunk_ms)
+        self._overlap_samples = config.ms_to_samples(config.overlap_ms)
+        self._overlap_bytes = self._overlap_samples * 2
+
+        self._pre_roll: deque[tuple[int, bytes]] = deque(maxlen=self._pre_roll_windows or None)
+        self._pending = bytearray()
+        self._pending_start_sample = 0
+        self._stream_samples = 0
+        self._speaking = False
+        self._segment_id = ""
+        self._segment_start_sample = 0
+        self._speech_samples = 0
+        self._last_speech_end_sample = 0
+        self._hangover_windows = 0
+        self._chunks_emitted = 0
+
+    def start(self) -> None:
+        self._ingest_task = asyncio.create_task(self._ingest_frames())
+        self._asr_task = asyncio.create_task(self._transcribe_chunks())
+
+    def feed(self, frame: bytes) -> None:
+        if self._stopped:
+            return
+        self._frames.put_nowait(frame)
+
+    async def stop(self) -> None:
+        """Flush the current speech segment, drain ASR, then stop both workers."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self._frames.put_nowait(None)
+        if self._ingest_task is not None:
+            await self._ingest_task
+        if self._asr_task is not None:
+            await self._asr_task
+
+    def cancel(self) -> None:
+        """Drop buffered audio immediately (connection lost).
+
+        Cancellation is intentionally not awaited: on WebSocket disconnect the
+        ASGI loop may already be shutting down, and the workers hold no
+        resources that need a graceful drain.
+        """
+        self._stopped = True
+        for task in (self._ingest_task, self._asr_task):
+            if task is not None:
+                task.cancel()
+                task.add_done_callback(_consume_task_result)
+
+    async def _ingest_frames(self) -> None:
+        buffer = bytearray()
+        while True:
+            frame = await self._frames.get()
+            if frame is None:
+                break
+            buffer.extend(frame)
+            while len(buffer) >= self._config.window_bytes:
+                window = bytes(buffer[: self._config.window_bytes])
+                del buffer[: self._config.window_bytes]
+                self._process_window(window)
+
+        self._finish_segment()
+        self._enqueue_chunk(None)
+
+    def _process_window(self, window: bytes) -> None:
+        window_start = self._stream_samples
+        self._stream_samples += self._config.window_samples
+        window_end = self._stream_samples
+        speech = self._vad_instance().is_speech(window)
+
+        if not self._speaking:
+            if speech:
+                self._begin_segment(window, window_start, window_end)
+            elif self._pre_roll_windows:
+                self._pre_roll.append((window_start, window))
+            return
+
+        self._pending.extend(window)
+        if speech:
+            self._speech_samples += self._config.window_samples
+            self._last_speech_end_sample = window_end
+            self._hangover_windows = 0
+        else:
+            self._hangover_windows += 1
+
+        self._emit_ready_chunks()
+
+        if (
+            not speech
+            and self._hangover_samples >= 0
+            and self._hangover_windows * self._config.window_samples >= self._hangover_samples
+        ):
+            self._finish_segment()
+
+    def _begin_segment(self, window: bytes, window_start: int, window_end: int) -> None:
+        self._speaking = True
+        self._segment_id = uuid4().hex
+        self._pending = bytearray()
+        if self._pre_roll:
+            self._pending_start_sample = self._pre_roll[0][0]
+            for _, pre_roll_window in self._pre_roll:
+                self._pending.extend(pre_roll_window)
+        else:
+            self._pending_start_sample = window_start
+        self._pending.extend(window)
+        self._pre_roll.clear()
+        self._segment_start_sample = self._pending_start_sample
+        self._speech_samples = self._config.window_samples
+        self._last_speech_end_sample = window_end
+        self._hangover_windows = 0
+        self._chunks_emitted = 0
+        self._emit_ready_chunks()
+
+    def _emit_ready_chunks(self) -> None:
+        while len(self._pending) >= self._chunk_samples * 2:
+            chunk_audio = bytes(self._pending[: self._chunk_samples * 2])
+            start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
+            end_sample = self._pending_start_sample + self._chunk_samples
+            self._enqueue_chunk(
+                SpeechChunk(
+                    segment_id=self._segment_id,
+                    segment_start_ms=self._segment_start_sample * 1000 // self._config.sample_rate,
+                    audio=chunk_audio,
+                    start_ms=start_ms,
+                    end_ms=end_sample * 1000 // self._config.sample_rate,
+                )
+            )
+            self._chunks_emitted += 1
+            advance_samples = self._chunk_samples - self._overlap_samples
+            del self._pending[: advance_samples * 2]
+            self._pending_start_sample += advance_samples
+
+    def _finish_segment(self) -> None:
+        if not self._speaking:
+            return
+
+        trim_bytes = (self._last_speech_end_sample - self._pending_start_sample) * 2
+        if 0 < trim_bytes < len(self._pending):
+            del self._pending[trim_bytes:]
+
+        enough_speech = self._speech_samples >= self._min_speech_samples
+        if enough_speech:
+            should_flush = (
+                len(self._pending) > 0
+                if self._chunks_emitted == 0
+                else len(self._pending) > self._overlap_bytes
+            )
+            if should_flush:
+                start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
+                end_sample = self._pending_start_sample + len(self._pending) // 2
+                self._enqueue_chunk(
+                    SpeechChunk(
+                        segment_id=self._segment_id,
+                        segment_start_ms=(
+                            self._segment_start_sample * 1000 // self._config.sample_rate
+                        ),
+                        audio=bytes(self._pending),
+                        start_ms=start_ms,
+                        end_ms=end_sample * 1000 // self._config.sample_rate,
+                    )
+                )
+
+        self._speaking = False
+        self._pending = bytearray()
+        self._pending_start_sample = 0
+        self._speech_samples = 0
+        self._last_speech_end_sample = 0
+        self._hangover_windows = 0
+        self._chunks_emitted = 0
+        self._pre_roll.clear()
+
+    def _enqueue_chunk(self, chunk: SpeechChunk | None) -> None:
+        while self._chunks.full():
+            dropped = self._chunks.get_nowait()
+            if dropped is not None:
+                logger.warning(
+                    "asr queue overflow: dropped oldest chunk segment=%s start_ms=%s end_ms=%s",
+                    dropped.segment_id,
+                    dropped.start_ms,
+                    dropped.end_ms,
+                )
+        self._chunks.put_nowait(chunk)
+
+    async def _transcribe_chunks(self) -> None:
+        segment_texts: dict[str, str] = {}
+        while True:
+            chunk = await self._chunks.get()
+            if chunk is None:
+                return
+            try:
+                result = await self._asr.transcribe(
+                    chunk.audio,
+                    self._config.sample_rate,
+                    None,
+                    self._prompt,
+                )
+            except Exception:
+                logger.exception(
+                    "ASR failed for segment=%s start_ms=%s",
+                    chunk.segment_id,
+                    chunk.start_ms,
+                )
+                await self._send_event(
+                    ErrorEvent(
+                        type="error",
+                        code="asr_failed",
+                        message="Не удалось распознать фрагмент речи. Сессия продолжается.",
+                        recoverable=True,
+                    )
+                )
+                continue
+
+            text = result.text.strip()
+            if not text:
+                continue
+            previous = segment_texts.get(chunk.segment_id, "")
+            accumulated = f"{previous} {text}".strip() if previous else text
+            segment_texts[chunk.segment_id] = accumulated
+            await self._send_event(
+                TranscriptPartialEvent(
+                    type="transcript.partial",
+                    segment_id=chunk.segment_id,
+                    text=accumulated,
+                    start_ms=chunk.segment_start_ms,
+                    end_ms=chunk.end_ms,
+                )
+            )
+
+    def _vad_instance(self) -> VAD:
+        if self._vad is None:
+            self._vad = self._vad_factory()
+        return self._vad
+
+
+def _consume_task_result(task: asyncio.Task[None]) -> None:
+    """Retrieve worker exceptions so cancelled tasks do not warn on GC."""
+    if task.cancelled():
+        return
+    exception = task.exception()
+    if exception is not None:
+        logger.debug("audio pipeline worker stopped with error", exc_info=exception)

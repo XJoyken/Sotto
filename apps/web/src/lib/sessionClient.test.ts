@@ -8,7 +8,7 @@ import { WebSocketSessionClient, type ConnectionStatus } from "./sessionClient"
 type Listener = (event: Event | MessageEvent) => void
 
 class FakeWebSocket {
-  readonly sent: string[] = []
+  readonly sent: (string | ArrayBuffer)[] = []
   readonly listeners = new Map<string, Set<Listener>>()
   closed = false
 
@@ -18,7 +18,7 @@ class FakeWebSocket {
     this.listeners.set(type, listeners)
   }
 
-  send(data: string): void {
+  send(data: string | ArrayBuffer): void {
     this.sent.push(data)
   }
 
@@ -71,9 +71,11 @@ describe("WebSocketSessionClient", () => {
     expect(client.getStatus()).toBe("open")
 
     client.send({ type: "session.start", context: "Тема занятия" })
-    expect(socket.sent.map((payload) => JSON.parse(payload) as unknown)).toEqual([
-      { type: "session.start", context: "Тема занятия" },
-    ])
+    expect(
+      socket.sent
+        .filter((payload): payload is string => typeof payload === "string")
+        .map((payload) => JSON.parse(payload) as unknown),
+    ).toEqual([{ type: "session.start", context: "Тема занятия" }])
     expect(statuses).toEqual(["connecting", "open"])
   })
 
@@ -104,5 +106,22 @@ describe("WebSocketSessionClient", () => {
 
     expect(client.getStatus()).toBe("closed")
     expect(statuses).toEqual(["connecting", "open", "closed"])
+  })
+
+  it("sends audio frames as binary messages while connected", () => {
+    const { socket, client } = createClient()
+    client.connect()
+    socket.emitOpen()
+
+    const frame = new Uint8Array([1, 2, 3, 4]).buffer
+    client.sendAudio(frame)
+
+    expect(socket.sent.at(-1)).toBe(frame)
+  })
+
+  it("refuses to send audio before the socket is open", () => {
+    const { client } = createClient()
+
+    expect(() => client.sendAudio(new ArrayBuffer(2))).toThrow(/not connected/i)
   })
 })
