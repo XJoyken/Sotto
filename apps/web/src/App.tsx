@@ -32,7 +32,15 @@ type HealthState =
   | { kind: "ready"; health: HealthResponse }
   | { kind: "error"; message: string }
 
-type SessionPhase = "idle" | "connecting" | "active" | "stopping" | "ended"
+type SessionPhase =
+  | "idle"
+  | "connecting"
+  | "ready"
+  | "active"
+  | "stopping"
+  | "paused"
+  | "disconnected"
+  | "ended"
 
 type MicrophoneState = "off" | "requesting" | "on"
 
@@ -83,10 +91,57 @@ const connectionLabels: Record<ConnectionStatus, string> = {
 
 const phaseLabels: Record<SessionPhase, string> = {
   idle: "не начата",
-  connecting: "запускается…",
+  connecting: "подключается…",
+  ready: "готова",
   active: "активна",
-  stopping: "завершается…",
+  stopping: "приостанавливается…",
+  paused: "пауза записи",
+  disconnected: "нет связи",
   ended: "завершена",
+}
+
+const SESSION_STORAGE_KEY = "sotto:session-id"
+
+function readStoredSessionId(): string | null {
+  try {
+    return window.localStorage.getItem(SESSION_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function storeSessionId(sessionId: string): void {
+  try {
+    window.localStorage.setItem(SESSION_STORAGE_KEY, sessionId)
+  } catch {
+    // Private browsing or a storage quota error must not break the workspace.
+  }
+}
+
+function clearStoredSessionId(): void {
+  try {
+    window.localStorage.removeItem(SESSION_STORAGE_KEY)
+  } catch {
+    // Private browsing must not break reset or session expiry.
+  }
+}
+
+function isSessionAlive(phase: SessionPhase): boolean {
+  return phase === "ready" || phase === "active" || phase === "paused"
+}
+
+function formatRestoredAt(startedAt: string): string {
+  const started = new Date(startedAt)
+  if (Number.isNaN(started.getTime())) {
+    return "Сессия восстановлена."
+  }
+  const time = new Intl.DateTimeFormat("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(started)
+  const minutes = Math.max(0, Math.floor((Date.now() - started.getTime()) / 60_000))
+  const age = minutes < 1 ? "меньше минуты" : `${minutes} мин`
+  return `Сессия восстановлена: начата в ${time}, идёт ${age}.`
 }
 
 const microphoneLabels: Record<MicrophoneState, string> = {
@@ -105,10 +160,10 @@ const microphoneError =
   "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
 
 const wakeLockUnavailableMessage =
-  "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии — иначе запись остановится."
+  "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии, иначе запись остановится."
 
 const inactiveTabMessage =
-  "Вкладка стала неактивной — запись остановлена. Вернитесь на вкладку и нажмите «Остановить», затем начните новую сессию."
+  "Вкладка стала неактивной: запись остановлена. Вернитесь на вкладку, нажмите «Остановить», затем «Слушать лекцию»."
 
 function formatTimestamp(milliseconds: number): string {
   const totalSeconds = Math.floor(milliseconds / 1000)
@@ -160,7 +215,7 @@ export function App({
   const [audioCapture] = useState<AudioCapture>(createAudioCapture)
   const [wakeLock] = useState<WakeLockManager>(createWakeLock)
   const [connection, setConnection] = useState<ConnectionStatus>(() => client.getStatus())
-  const [phase, setPhase] = useState<SessionPhase>("idle")
+  const [phase, setPhase] = useState<SessionPhase>("connecting")
   const [microphone, setMicrophone] = useState<MicrophoneState>("off")
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [context, setContext] = useState("")
@@ -173,6 +228,8 @@ export function App({
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
+  const [restoredStartedAt, setRestoredStartedAt] = useState<string | null>(null)
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [transcriptAtBottom, setTranscriptAtBottom] = useState(true)
   const [autoAnswerEnabled, setAutoAnswerEnabled] = useState(() => {
     try {
@@ -185,8 +242,13 @@ export function App({
   const [slideError, setSlideError] = useState<string | null>(null)
   const [uploadingSlides, setUploadingSlides] = useState(false)
 
-  const phaseRef = useRef<SessionPhase>("idle")
-  const pendingStartRef = useRef<{ context?: string } | null>(null)
+  const phaseRef = useRef<SessionPhase>("connecting")
+  const sessionIdRef = useRef<string | null>(null)
+  const storedSessionIdRef = useRef<string | null>(readStoredSessionId())
+  const contextRef = useRef("")
+  const showRestoreHintRef = useRef(true)
+  const desiredRecordingRef = useRef(false)
+  const startingRef = useRef(false)
   const captureRunningRef = useRef(false)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const answerEndRef = useRef<HTMLDivElement | null>(null)
@@ -194,6 +256,7 @@ export function App({
   const answerRef = useRef<AnswerState | null>(null)
   const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
   const answerRequestInFlightRef = useRef(false)
+  const finalSegmentsRef = useRef(new Set<string>())
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
@@ -201,6 +264,7 @@ export function App({
   }, [])
 
   const stopCapture = useCallback(() => {
+    desiredRecordingRef.current = false
     if (!captureRunningRef.current) {
       return
     }
@@ -223,16 +287,23 @@ export function App({
     [client],
   )
 
-  const sendStart = useCallback(
-    (pending: { context?: string }) => {
-      if (pending.context === undefined) {
-        client.send({ type: "session.start" })
-      } else {
-        client.send({ type: "session.start", context: pending.context })
-      }
-    },
-    [client],
-  )
+  const sendStart = useCallback(() => {
+    const trimmedContext = contextRef.current.trim()
+    if (trimmedContext === "") {
+      client.send({ type: "session.start" })
+    } else {
+      client.send({ type: "session.start", context: trimmedContext })
+    }
+  }, [client])
+
+  const attachSession = useCallback(() => {
+    const stored = storedSessionIdRef.current
+    if (stored !== null && stored !== "") {
+      client.send({ type: "session.resume", sessionId: stored })
+      return
+    }
+    sendStart()
+  }, [client, sendStart])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -261,32 +332,71 @@ export function App({
     return () => controller.abort()
   }, [])
 
+  const loadSessionSlides = useCallback(async (id: string) => {
+    try {
+      const response = await fetch("/api/slides", {
+        headers: { "X-Session-Id": id },
+      })
+      if (!response.ok) {
+        return
+      }
+      const payload = (await response.json()) as { files?: SlideFile[] }
+      if (sessionIdRef.current === id && Array.isArray(payload.files)) {
+        setSlideFiles(payload.files)
+      }
+    } catch {
+      // Restoring the material list is best-effort; the session stays usable.
+    }
+  }, [])
+
+  const recoverMissingSession = useCallback(() => {
+    if (sessionIdRef.current === null && storedSessionIdRef.current === null) {
+      return
+    }
+    clearStoredSessionId()
+    storedSessionIdRef.current = null
+    sessionIdRef.current = null
+    setSessionId(null)
+    setTranscript([])
+    setSlideFiles([])
+    setSlideError(null)
+    setRestoredStartedAt(null)
+    setResetConfirmOpen(false)
+    answerRequestInFlightRef.current = false
+    setAnswer(null)
+    setLastAnswerRequest(null)
+    updatePhase("connecting")
+    if (client.getStatus() === "open") {
+      sendStart()
+    } else {
+      client.connect()
+    }
+  }, [client, sendStart, updatePhase])
+
   useEffect(() => {
     const unsubscribeStatus = client.onStatusChange((status) => {
       setConnection(status)
 
-      if (status === "open" && pendingStartRef.current !== null) {
-        const pending = pendingStartRef.current
-        pendingStartRef.current = null
-        sendStart(pending)
+      if (status === "open") {
+        attachSession()
+        return
       }
 
       if (status === "closed" || status === "error") {
-        pendingStartRef.current = null
         if (
           phaseRef.current === "connecting" ||
+          phaseRef.current === "ready" ||
           phaseRef.current === "active" ||
-          phaseRef.current === "stopping"
+          phaseRef.current === "stopping" ||
+          phaseRef.current === "paused"
         ) {
           stopCapture()
-          updatePhase("idle")
-          setSessionId(null)
+          updatePhase("disconnected")
           setErrorMessage(null)
           setConnectionLost(true)
           setBrowserNotice(null)
           setWakeLockWarning(null)
-          setSlideFiles([])
-          setSlideError(null)
+          setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.status === "streaming"
@@ -303,19 +413,47 @@ export function App({
 
     const unsubscribeEvents = client.onServerEvent((event) => {
       switch (event.type) {
-        case "session.started":
+        case "session.started": {
+          const previousSessionId = sessionIdRef.current
+          sessionIdRef.current = event.sessionId
+          storedSessionIdRef.current = event.sessionId
+          storeSessionId(event.sessionId)
           setSessionId(event.sessionId)
-          updatePhase("active")
           setErrorMessage(null)
           setConnectionLost(false)
           setBrowserNotice(null)
-          setAnswer(null)
-          setLastAnswerRequest(null)
-          setCopied(false)
-          setSlideFiles([])
-          setSlideError(null)
+          setWakeLockWarning(null)
+          setResetConfirmOpen(false)
+          setContext(event.context ?? "")
+          contextRef.current = event.context ?? ""
           answerRequestInFlightRef.current = false
+
+          if (event.restored) {
+            if (showRestoreHintRef.current) {
+              setRestoredStartedAt(event.startedAt)
+            }
+            void loadSessionSlides(event.sessionId)
+          } else {
+            setRestoredStartedAt(null)
+            finalSegmentsRef.current.clear()
+            setTranscript([])
+            setSlideFiles([])
+            setSlideError(null)
+            setAnswer(null)
+            setLastAnswerRequest(null)
+            setCopied(false)
+            if (previousSessionId !== null && previousSessionId !== event.sessionId) {
+              setQuestion("")
+            }
+          }
+
+          if (desiredRecordingRef.current) {
+            updatePhase("active")
+          } else {
+            updatePhase("ready")
+          }
           break
+        }
         case "transcript.partial":
           setTranscript((previous) =>
             upsertTranscriptEntry(previous, {
@@ -327,7 +465,9 @@ export function App({
             }),
           )
           break
-        case "transcript.final":
+        case "transcript.final": {
+          const alreadyFinal = finalSegmentsRef.current.has(event.segmentId)
+          finalSegmentsRef.current.add(event.segmentId)
           setTranscript((previous) =>
             upsertTranscriptEntry(previous, {
               segmentId: event.segmentId,
@@ -342,6 +482,7 @@ export function App({
             const lastAuto = lastAutoQuestionRef.current
             const now = Date.now()
             if (
+              !alreadyFinal &&
               autoAnswerEnabledRef.current &&
               phaseRef.current === "active" &&
               answerRef.current?.status !== "streaming" &&
@@ -359,11 +500,29 @@ export function App({
             }
           }
           break
-        case "session.ended":
-          stopCapture()
-          setSessionId(null)
-          updatePhase("ended")
+        }
+        case "session.paused":
+          desiredRecordingRef.current = false
+          updatePhase("paused")
           setWakeLockWarning(null)
+          setMicrophone("off")
+          break
+        case "session.ended":
+          if (
+            sessionIdRef.current === null ||
+            sessionIdRef.current === event.sessionId
+          ) {
+            sessionIdRef.current = null
+            storedSessionIdRef.current = null
+            clearStoredSessionId()
+          }
+          stopCapture()
+          updatePhase("ended")
+          setSessionId(null)
+          setWakeLockWarning(null)
+          setRestoredStartedAt(null)
+          setResetConfirmOpen(false)
+          finalSegmentsRef.current.clear()
           setTranscript([])
           setSlideFiles([])
           setSlideError(null)
@@ -416,6 +575,11 @@ export function App({
                     errorMessage: event.message,
                   },
             )
+          } else if (
+            event.code === "session_not_found" ||
+            event.message === "Сначала начните сессию."
+          ) {
+            recoverMissingSession()
           } else {
             setErrorMessage(event.message)
           }
@@ -425,13 +589,22 @@ export function App({
       }
     })
 
+    client.connect()
+
     return () => {
       unsubscribeStatus()
       unsubscribeEvents()
       stopCapture()
       client.disconnect()
     }
-  }, [client, sendStart, stopCapture, updatePhase])
+  }, [
+    attachSession,
+    client,
+    loadSessionSlides,
+    recoverMissingSession,
+    stopCapture,
+    updatePhase,
+  ])
 
   useEffect(() => {
     const container = transcriptRef.current
@@ -439,6 +612,10 @@ export function App({
       container.scrollTop = container.scrollHeight
     }
   }, [transcript, transcriptAtBottom])
+
+  useEffect(() => {
+    contextRef.current = context
+  }, [context])
 
   useEffect(() => {
     autoAnswerEnabledRef.current = autoAnswerEnabled
@@ -497,7 +674,7 @@ export function App({
   }, [client, stopCapture, updatePhase, wakeLock])
 
   function requestAnswer(useLastPhrase: boolean) {
-    if (phaseRef.current !== "active") {
+    if (!isSessionAlive(phaseRef.current)) {
       return
     }
     const trimmed = question.trim()
@@ -519,7 +696,7 @@ export function App({
   }
 
   function retryAnswer() {
-    if (lastAnswerRequest === null || phaseRef.current !== "active") {
+    if (lastAnswerRequest === null || !isSessionAlive(phaseRef.current)) {
       return
     }
     setErrorMessage(null)
@@ -647,62 +824,73 @@ export function App({
     setTranscriptAtBottom(true)
   }
 
-  function handleRestart() {
+  function handleReconnect() {
+    setConnectionLost(false)
+    setErrorMessage(null)
+    setBrowserNotice(null)
+    showRestoreHintRef.current = true
+    updatePhase("connecting")
+    if (client.getStatus() === "open") {
+      attachSession()
+      return
+    }
+    client.connect()
+  }
+
+  async function handleStart() {
     if (
+      startingRef.current ||
       phaseRef.current === "connecting" ||
       phaseRef.current === "active" ||
       phaseRef.current === "stopping"
     ) {
       return
     }
-    setConnectionLost(false)
-    setErrorMessage(null)
-    setBrowserNotice(null)
-    setAnswer(null)
-    setTranscript([])
-    setSessionId(null)
-    updatePhase("idle")
-    client.disconnect()
-    void handleStart()
-  }
-
-  async function handleStart() {
+    startingRef.current = true
     setErrorMessage(null)
     setConnectionLost(false)
     setBrowserNotice(null)
     setWakeLockWarning(null)
     setMicrophone("requesting")
-    updatePhase("connecting")
 
     try {
       await audioCapture.start(handleAudioFrame)
       captureRunningRef.current = true
       setMicrophone("on")
     } catch {
+      startingRef.current = false
       captureRunningRef.current = false
       setMicrophone("off")
-      updatePhase("idle")
       setErrorMessage(microphoneError)
       return
     }
+    startingRef.current = false
 
-    if (phaseRef.current !== "connecting") {
-      audioCapture.stop()
-      captureRunningRef.current = false
-      setMicrophone("off")
+    desiredRecordingRef.current = true
+
+    if (client.getStatus() !== "open") {
+      updatePhase("connecting")
+      client.connect()
       return
     }
 
-    const trimmedContext = context.trim()
-    const pending = trimmedContext === "" ? {} : { context: trimmedContext }
-    pendingStartRef.current = pending
-
-    if (client.getStatus() === "open") {
-      pendingStartRef.current = null
-      sendStart(pending)
-    } else {
-      client.connect()
+    if (sessionIdRef.current !== null && storedSessionIdRef.current !== null) {
+      showRestoreHintRef.current = false
+      updatePhase("connecting")
+      try {
+        client.send({
+          type: "session.resume",
+          sessionId: storedSessionIdRef.current,
+        })
+      } catch {
+        updatePhase("disconnected")
+        setConnectionLost(true)
+      }
+      return
     }
+
+    updatePhase("connecting")
+    sendStart()
   }
 
   function handleStop() {
@@ -712,27 +900,71 @@ export function App({
     stopCapture()
     updatePhase("stopping")
     setWakeLockWarning(null)
-    client.send({ type: "session.stop" })
+    try {
+      client.send({ type: "session.stop" })
+    } catch {
+      updatePhase("disconnected")
+      setConnectionLost(true)
+    }
+  }
+
+  function handleResetRequest() {
+    setResetConfirmOpen(true)
+  }
+
+  function handleResetCancel() {
+    setResetConfirmOpen(false)
+  }
+
+  function handleResetConfirm() {
+    setResetConfirmOpen(false)
+    stopCapture()
+    setWakeLockWarning(null)
+    setErrorMessage(null)
+    setBrowserNotice(null)
+    updatePhase("connecting")
+    if (sessionIdRef.current === null) {
+      if (client.getStatus() === "open") {
+        sendStart()
+      } else {
+        client.connect()
+      }
+      return
+    }
+    try {
+      client.send({ type: "session.reset" })
+    } catch {
+      updatePhase("disconnected")
+      setConnectionLost(true)
+    }
   }
 
   function handleContextChange(event: ChangeEvent<HTMLTextAreaElement>) {
     setContext(event.target.value.slice(0, MAX_CONTEXT_CHARS))
   }
 
-  const canStart = phase === "idle" || phase === "ended"
+  const canStart =
+    phase === "idle" ||
+    phase === "ready" ||
+    phase === "paused" ||
+    phase === "ended" ||
+    phase === "disconnected"
+  const sessionAlive = isSessionAlive(phase)
   const presentedAnswer = answer === null ? null : presentAnswer(answer.text)
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
   const answerStreaming = answer?.status === "streaming"
-  const canAsk = phase === "active" && !answerStreaming
+  const canAsk = sessionAlive && !answerStreaming
   const recognitionLabel =
     phase === "active"
       ? microphone === "on"
         ? "идёт распознавание"
         : "приостановлено"
       : phase === "stopping"
-        ? "завершается"
-        : "нет"
+        ? "приостанавливается"
+        : phase === "paused"
+          ? "пауза"
+          : "нет"
 
   return (
     <main className="safe-page min-h-dvh bg-background">
@@ -743,7 +975,7 @@ export function App({
           </p>
           <h1 className="text-3xl font-semibold tracking-tight">Ассистент на паре</h1>
           <p className="text-muted-foreground">
-            Слушайте лекцию — стенограмма появится здесь, а по вопросу можно получить
+            Слушайте лекцию: стенограмма появится здесь, а по вопросу можно получить
             краткий ответ по материалам занятия.
           </p>
         </header>
@@ -769,7 +1001,7 @@ export function App({
                 maxLength={MAX_CONTEXT_CHARS}
                 disabled={contextDisabled}
                 rows={4}
-                placeholder="Тема, ключевые термины, имена — всё, что поможет ассистенту."
+                placeholder="Тема, ключевые термины, имена: всё, что поможет ассистенту."
                 className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
               />
               <p className="text-right text-xs text-muted-foreground" aria-live="polite">
@@ -783,7 +1015,7 @@ export function App({
                 <label
                   htmlFor="slide-upload"
                   className={`${secondaryButtonClass} ${
-                    phase !== "active" || uploadingSlides
+                    !sessionAlive || uploadingSlides
                       ? "pointer-events-none opacity-50"
                       : "cursor-pointer"
                   }`}
@@ -796,12 +1028,13 @@ export function App({
                   multiple
                   accept=".pdf,.pptx,.docx,.txt,.md"
                   onChange={(event) => void handleSlideFiles(event)}
-                  disabled={phase !== "active" || uploadingSlides}
+                  disabled={!sessionAlive || uploadingSlides}
                   className="sr-only"
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                PDF, PPTX, DOCX, TXT, MD · до 50 МБ. Слайды действуют только в текущей сессии: после остановки загрузите их заново.
+                PDF, PPTX, DOCX, TXT, MD · до 50 МБ. Материалы сохраняются в сессии:
+                пауза и перезагрузка страницы их не удаляют.
               </p>
 
               {slideError !== null && (
@@ -858,6 +1091,16 @@ export function App({
               </p>
             </div>
 
+            {restoredStartedAt !== null && (
+              <p
+                role="status"
+                data-testid="restored-session-hint"
+                className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-sm text-sky-900"
+              >
+                {formatRestoredAt(restoredStartedAt)}
+              </p>
+            )}
+
             {wakeLockWarning !== null && (
               <p
                 role="status"
@@ -883,20 +1126,22 @@ export function App({
               >
                 <p>
                   <span className="font-semibold">Соединение потеряно.</span>{" "}
-                  Автоматического переподключения нет.
+                  Сессия и её данные сохранены на сервере.
                 </p>
                 <button
                   type="button"
-                  onClick={handleRestart}
+                  onClick={handleReconnect}
                   className={primaryButtonClass}
                 >
-                  Начать заново
+                  Подключиться снова
                 </button>
               </div>
             )}
 
             {sessionId !== null && (
-              <p className="text-xs text-muted-foreground">ID сессии: {sessionId}</p>
+              <p className="text-xs text-muted-foreground">
+                Сессия сохранена, ID: {sessionId}
+              </p>
             )}
 
             <div className="flex flex-wrap gap-3">
@@ -916,7 +1161,46 @@ export function App({
               >
                 Остановить
               </button>
+              <button
+                type="button"
+                onClick={handleResetRequest}
+                disabled={!sessionAlive}
+                className={secondaryButtonClass}
+              >
+                Сбросить сессию
+              </button>
             </div>
+
+            {resetConfirmOpen && (
+              <div
+                role="alertdialog"
+                aria-label="Подтверждение сброса сессии"
+                className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm"
+              >
+                <p className="font-medium text-destructive">
+                  Удалить материалы и стенограмму?
+                </p>
+                <p className="text-destructive">
+                  Начнётся новая лекционная сессия с чистого листа.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetConfirm}
+                    className={primaryButtonClass}
+                  >
+                    Сбросить
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetCancel}
+                    className={secondaryButtonClass}
+                  >
+                    Отмена
+                  </button>
+                </div>
+              </div>
+            )}
 
             {errorMessage !== null && (
               <div
@@ -1028,7 +1312,7 @@ export function App({
                 aria-label="Вопрос к лекции"
                 value={question}
                 onChange={(event) => setQuestion(event.target.value)}
-                disabled={phase !== "active"}
+                disabled={!canAsk}
                 placeholder="Что непонятно в лекции?"
                 className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
@@ -1113,7 +1397,7 @@ export function App({
                     <button
                       type="button"
                       onClick={retryAnswer}
-                      disabled={phase !== "active"}
+                      disabled={!canAsk}
                       className={primaryButtonClass}
                     >
                       Повторить

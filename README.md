@@ -50,9 +50,14 @@ This starts both processes and streams their logs:
 
 In development Vite proxies both `/api` and the WebSocket endpoint `/ws` to the API, so the
 browser talks to a single origin (no CORS or mixed content). The home page requests
-`/api/health` and shows the API status and version returned by the real endpoint. The session
-card asks for microphone permission, opens `/ws`, starts an in-memory lecture session, sends the
-optional lecture context, and streams 16 kHz mono PCM16 frames while the session is active.
+`/api/health` and shows the API status and version returned by the real endpoint. On load it
+opens `/ws` and creates an in-memory lecture session without touching the microphone, so
+materials and questions are available before recording starts. The session id is kept in
+`localStorage`; after a reload the page resumes the same session, replays the final transcript
+lines, restores the material list, and shows when the session started. “Слушать лекцию” asks for
+microphone permission and streams 16 kHz mono PCM16 frames, “Остановить” pauses recording while
+keeping the workspace, and “Сбросить сессию” asks for confirmation before starting a new lecture.
+If the saved session has expired, the client silently starts a fresh one.
 Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the ASR provider
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
@@ -251,9 +256,10 @@ laptop awake for the duration of the lecture.
   Android Chrome can suspend microphone capture when the tab is hidden or the phone is locked.
 - If the tab becomes hidden or the phone is locked during a session, the app stops the microphone
   and explains what happened. The session stays open so the final transcript is not lost; press
-  “Остановить” when you return and start a fresh session. There is no background recording.
-- A lost WebSocket shows “Соединение потеряно” and a “Начать заново” button. The server keeps the
-  lecture session for an hour, so a workspace client can restore it by id.
+  “Остановить” when you return, then “Слушать лекцию” to continue the same session. There is no
+  background recording.
+- A lost WebSocket shows “Соединение потеряно” and a “Подключиться снова” button. The server keeps
+  the lecture session for an hour, and the client restores it by the saved session id.
 - A session is limited to 4 hours. The server sends `session_limit` and `session.ended` when the
   limit is reached, even if only audio frames are arriving. Idle sessions are swept after 1 hour;
   both limits are covered by tests with a controlled clock.
