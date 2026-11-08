@@ -1,0 +1,140 @@
+"""WebSocket event contract shared with the web client via ``contracts/`` fixtures."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic.alias_generators import to_camel
+
+MAX_CONTEXT_CHARS = 4000
+
+type ErrorCode = Literal[
+    "invalid_event",
+    "invalid_audio",
+    "asr_failed",
+    "llm_failed",
+    "rate_limited",
+    "no_question",
+    "answer_in_progress",
+    "session_limit",
+]
+
+
+class ContractModel(BaseModel):
+    """Base model: camelCase JSON, strict shape, accepts Python field names too."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        validate_by_name=True,
+        validate_by_alias=True,
+        serialize_by_alias=True,
+        extra="forbid",
+    )
+
+
+# --- Client -> server -------------------------------------------------------
+
+
+class SessionStartEvent(ContractModel):
+    type: Literal["session.start"]
+    context: str | None = Field(default=None, max_length=MAX_CONTEXT_CHARS)
+
+
+class AnswerRequestEvent(ContractModel):
+    type: Literal["answer.request"]
+    question: str | None = None
+
+
+class SessionStopEvent(ContractModel):
+    type: Literal["session.stop"]
+
+
+# --- Server -> client -------------------------------------------------------
+
+
+class SessionStartedEvent(ContractModel):
+    type: Literal["session.started"]
+    session_id: str
+    started_at: datetime
+
+
+class TranscriptPartialEvent(ContractModel):
+    type: Literal["transcript.partial"]
+    segment_id: str
+    text: str
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+
+
+class TranscriptFinalEvent(ContractModel):
+    type: Literal["transcript.final"]
+    segment_id: str
+    text: str
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(ge=0)
+
+
+class AnswerStartedEvent(ContractModel):
+    type: Literal["answer.started"]
+    answer_id: str
+    question: str
+
+
+class AnswerDeltaEvent(ContractModel):
+    type: Literal["answer.delta"]
+    answer_id: str
+    text: str
+
+
+class AnswerDoneEvent(ContractModel):
+    type: Literal["answer.done"]
+    answer_id: str
+    text: str
+
+
+class ErrorEvent(ContractModel):
+    type: Literal["error"]
+    code: ErrorCode
+    message: str
+    recoverable: bool
+
+
+class SessionEndedEvent(ContractModel):
+    type: Literal["session.ended"]
+    session_id: str
+    duration_ms: int = Field(ge=0)
+
+
+type ClientEvent = Annotated[
+    SessionStartEvent | AnswerRequestEvent | SessionStopEvent,
+    Field(discriminator="type"),
+]
+
+type ServerEvent = Annotated[
+    SessionStartedEvent
+    | TranscriptPartialEvent
+    | TranscriptFinalEvent
+    | AnswerStartedEvent
+    | AnswerDeltaEvent
+    | AnswerDoneEvent
+    | ErrorEvent
+    | SessionEndedEvent,
+    Field(discriminator="type"),
+]
+
+CLIENT_EVENT_TYPES: frozenset[str] = frozenset({"session.start", "answer.request", "session.stop"})
+SERVER_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "session.started",
+        "transcript.partial",
+        "transcript.final",
+        "answer.started",
+        "answer.delta",
+        "answer.done",
+        "error",
+        "session.ended",
+    }
+)
+
+client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
+server_event_adapter: TypeAdapter[ServerEvent] = TypeAdapter(ServerEvent)

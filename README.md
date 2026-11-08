@@ -1,0 +1,174 @@
+# Sotto
+
+Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answers
+questions from the lecture context. This repository currently contains the walking-skeleton
+foundation plus the typed WebSocket session contract: a web app, an API, shared JSON fixtures,
+shared root commands, and CI. Audio capture, ASR, and LLM integrations arrive in later tickets.
+
+## Prerequisites
+
+- **Node.js** 20 or newer (tested with 26.8.2) and the bundled **npm** (tested with 11.19.1).
+- **uv** (tested with 0.13.7). It manages Python itself, so a system Python 3.13 is **not**
+  required — `uv sync` downloads and pins CPython 3.13 from `apps/api/.python-version`.
+- No pnpm, Docker, or database is needed.
+
+Install `uv` with Homebrew (`brew install uv`) or the official installer:
+<https://docs.astral.sh/uv/getting-started/installation/>.
+
+## Install
+
+From the repository root:
+
+```bash
+npm install
+uv sync --directory apps/api
+```
+
+`uv sync` creates `apps/api/.venv` and installs the API plus its dev tools. If you prefer to
+install Python 3.13 explicitly first, run `uv python install 3.13`.
+
+Copy the example environment file if you want local overrides:
+
+```bash
+cp .env.example .env
+```
+
+The app works without a `.env` file; all values have defaults.
+
+## Run
+
+```bash
+npm run dev
+```
+
+This starts both processes and streams their logs:
+
+- API (FastAPI + Uvicorn): <http://127.0.0.1:8000> — health check at `/api/health`.
+- Web (Vite): <http://localhost:5173> — open this in the browser.
+
+In development Vite proxies both `/api` and the WebSocket endpoint `/ws` to the API, so the
+browser talks to a single origin (no CORS or mixed content). The home page requests
+`/api/health` and shows the API status and version returned by the real endpoint. The session
+card opens `/ws`, starts an in-memory lecture session, sends the optional lecture context, and
+stops the session again. Stopping either process stops both (`concurrently --kill-others`).
+
+## Root commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the API and the web app together. |
+| `npm run lint` | ESLint for the web app, Ruff for the API. |
+| `npm run typecheck` | `tsc --noEmit` for the web app, mypy for the API. |
+| `npm run test` | Vitest for the web app, pytest for the API. |
+| `npm run build` | Production build of the web app (`apps/web/dist`). |
+
+Backend checks can also be run directly from `apps/api`:
+
+```bash
+cd apps/api
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy .
+uv run pytest
+```
+
+Frontend checks can be scoped to the workspace:
+
+```bash
+npm run lint --workspace @sotto/web
+npm run typecheck --workspace @sotto/web
+npm run test --workspace @sotto/web
+npm run build --workspace @sotto/web
+```
+
+## Environment variables
+
+`.env.example` documents the available variables. `.env` and other local env files are
+gitignored; only `.env.example` is committed.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `VITE_API_PROXY_TARGET` | `http://localhost:8000` | Target of the Vite dev-server proxy for `/api` and `/ws`. |
+
+The provider variables listed as comments in `.env.example` (`GROQ_API_KEY`,
+`GEMINI_API_KEY`, provider selection, log settings) will be wired up in later tickets.
+
+## Repository structure
+
+```text
+.
+├── apps/
+│   ├── api/                  FastAPI application (Python 3.13, uv)
+│   │   ├── app/
+│   │   │   ├── __init__.py   Package version
+│   │   │   ├── events.py     Pydantic event contract
+│   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
+│   │   │   └── main.py       App factory, /api/health, /ws endpoint
+│   │   ├── tests/            pytest suite (health, contract, WebSocket lifecycle)
+│   │   ├── pyproject.toml    Dependencies, Ruff, mypy, pytest config
+│   │   └── .python-version   Pins Python 3.13 for uv
+│   └── web/                  Vite + React + TypeScript app
+│       ├── src/
+│       │   ├── components/ui/  shadcn/ui components (Card, Badge)
+│       │   ├── lib/            cn, Zod contract, SessionClient
+│       │   ├── test/           Fake SessionClient and fixture loader
+│       │   ├── App.tsx         API status and session screen
+│       │   └── main.tsx        Entry point
+│       ├── components.json   shadcn/ui configuration
+│       ├── tailwind.config.js
+│       └── vite.config.ts    Dev proxy (/api, /ws) and Vitest config
+├── contracts/
+│   ├── client/               One JSON fixture per client event
+│   └── server/               One JSON fixture per server event
+├── .github/workflows/ci.yml  Backend and frontend CI jobs
+├── .env.example
+└── package.json              npm workspaces and root commands
+```
+
+## WebSocket contract and session lifecycle
+
+The single browser/server seam is `GET /ws`. Every JSON event has a `type` field; both sides
+validate events against the same shapes:
+
+- API: Pydantic discriminated unions in `apps/api/app/events.py`.
+- Web: Zod discriminated unions in `apps/web/src/lib/contracts.ts`.
+- Source of truth: one JSON fixture per event under `contracts/client/` and `contracts/server/`.
+  Both test suites validate every fixture, so changing a shape without updating the fixtures and
+  both schemas fails CI.
+
+Client events currently handled: `session.start` (optional `context`, at most 4000 characters)
+and `session.stop`. `answer.request` is part of the fixed contract but its answer flow arrives in
+a later ticket. Server events defined by the contract: `session.started`, `transcript.partial`,
+`transcript.final`, `answer.started`, `answer.delta`, `answer.done`, `error`, and `session.ended`.
+
+Session behavior:
+
+- `session.start` creates an in-memory session and returns `session.started` with a unique
+  `sessionId` and ISO 8601 `startedAt`.
+- `session.stop` returns `session.ended` with `durationMs` and removes the session. Starting again
+  on the same socket creates a fresh session.
+- Invalid JSON, unknown event types, a context longer than 4000 characters, and lifecycle events
+  before `session.start` return an `error` (`invalid_event`) and keep the socket open.
+- Closing the socket removes its session.
+- The maximum session duration is 4 hours: the server sends `session_limit`, then `session.ended`,
+  and clears the session. The clock and limits are injectable, so tests advance time instead of
+  waiting.
+- A background sweeper removes sessions idle for 2 hours. Tests use a controlled clock and a short
+  sweeper interval.
+
+The browser talks to the same origin: Vite proxies `/ws` (with WebSocket support) to the API. The
+UI uses the typed `SessionClient` interface from `apps/web/src/lib/sessionClient.ts`; the real
+implementation wraps `WebSocket`, and UI tests substitute an in-memory fake that implements the
+same interface.
+
+## CI
+
+GitHub Actions runs on every push and pull request to `main`:
+
+- **Backend** — `uv sync --frozen --python 3.13`, `ruff check`, `ruff format --check`, `mypy`,
+  `pytest`.
+- **Frontend** — `npm ci`, ESLint, `tsc --noEmit`, Vitest, production build.
+
+No API keys or secrets are needed in CI. Backend tests use the FastAPI test client and an
+injected clock; frontend tests use a fake `SessionClient` and a mocked `fetch`. Both jobs
+validate the shared `contracts/` fixtures.

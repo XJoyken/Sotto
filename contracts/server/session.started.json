@@ -1,0 +1,5 @@
+{
+  "type": "session.started",
+  "sessionId": "session-example-1",
+  "startedAt": "2026-01-01T10:00:00+00:00"
+}
