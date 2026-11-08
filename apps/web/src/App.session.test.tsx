@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { App } from "./App"
 import { FakeAudioCapture } from "./test/fakeAudioCapture"
 import { FakeSessionClient } from "./test/fakeSessionClient"
+import { FakeWakeLock } from "./test/fakeWakeLock"
 import { loadServerFixture } from "./test/fixtures"
 
 beforeEach(() => {
@@ -19,19 +20,41 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: "visible",
+  })
 })
+
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: state,
+  })
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+}
 
 type RenderedSession = {
   client: FakeSessionClient
   capture: FakeAudioCapture
+  wakeLock: FakeWakeLock
 }
 
 async function renderSessionApp(): Promise<RenderedSession> {
   const client = new FakeSessionClient()
   const capture = new FakeAudioCapture()
-  render(<App createSessionClient={() => client} createAudioCapture={() => capture} />)
+  const wakeLock = new FakeWakeLock()
+  render(
+    <App
+      createSessionClient={() => client}
+      createAudioCapture={() => capture}
+      createWakeLock={() => wakeLock}
+    />,
+  )
   await screen.findByText("работает")
-  return { client, capture }
+  return { client, capture, wakeLock }
 }
 
 async function clickStart(): Promise<void> {
@@ -428,6 +451,77 @@ describe("session UI with a fake SessionClient", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Введите вопрос")
     expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
+  })
+
+  it("acquires the screen wake lock for an active session and releases it on stop", async () => {
+    const { client, wakeLock } = await renderSessionApp()
+    const releasesBeforeStart = wakeLock.releaseCalls
+
+    await startActiveSession(client)
+    await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThanOrEqual(1))
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
+
+    await waitFor(() =>
+      expect(wakeLock.releaseCalls).toBeGreaterThan(releasesBeforeStart),
+    )
+  })
+
+  it("warns when the wake lock is unavailable but keeps the session active", async () => {
+    const { client, wakeLock } = await renderSessionApp()
+    wakeLock.granted = false
+
+    await startActiveSession(client)
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/экран/i)
+    expect(screen.getByText("активна")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Остановить" })).toBeEnabled()
+  })
+
+  it("re-requests the wake lock when the tab becomes visible again", async () => {
+    const { client, wakeLock } = await renderSessionApp()
+    await startActiveSession(client)
+    await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThanOrEqual(1))
+    const callsBefore = wakeLock.requestCalls
+
+    setVisibility("visible")
+
+    await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThan(callsBefore))
+  })
+
+  it("stops recording and explains it when the tab is hidden", async () => {
+    const { client, capture } = await renderSessionApp()
+    await startActiveSession(client)
+
+    setVisibility("hidden")
+
+    expect(capture.stopCalls).toBe(1)
+    expect(client.sentEvents.at(-1)).toEqual({ type: "session.stop" })
+    expect(screen.getByRole("alert")).toHaveTextContent(/вкладка стала неактивной/i)
+    expect(screen.getByText("завершается…")).toBeInTheDocument()
+
+    setVisibility("visible")
+    act(() => client.emit(loadServerFixture("session.ended")))
+    expect(screen.getByText("завершена")).toBeInTheDocument()
+  })
+
+  it("shows a lost connection with a restart button and reconnects on demand", async () => {
+    const { client, capture } = await renderSessionApp()
+    await startActiveSession(client)
+    expect(client.connectCalls).toBe(1)
+
+    act(() => client.setStatus("closed"))
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/соединение потеряно/i)
+    fireEvent.click(screen.getByRole("button", { name: "Начать заново" }))
+
+    await waitFor(() => expect(client.connectCalls).toBe(2))
+    expect(capture.startCalls).toBe(2)
+
+    act(() => client.setStatus("open"))
+    act(() => client.emit(loadServerFixture("session.started")))
+    expect(await screen.findByText("активна")).toBeInTheDocument()
+    expect(screen.queryByText("Соединение потеряно.")).not.toBeInTheDocument()
   })
 
   it("stops the session, releases the microphone, and shows the ended status", async () => {

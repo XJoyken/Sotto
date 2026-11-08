@@ -238,3 +238,27 @@ def test_background_sweeper_removes_idle_session_and_connection_stays_open() -> 
         error = receive_event(socket)
         assert isinstance(error, ErrorEvent)
         assert error.code == "invalid_event"
+
+
+def test_audio_frame_after_four_hours_ends_the_session_without_a_json_event() -> None:
+    clock = FakeClock()
+    app = create_app(clock=clock, sweeper_interval_seconds=None)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "session.start"})
+        started = receive_event(socket)
+        assert isinstance(started, SessionStartedEvent)
+
+        clock.advance(timedelta(hours=4))
+        socket.send_bytes(b"\x00\x00")
+
+        limit_error = receive_event(socket)
+        assert isinstance(limit_error, ErrorEvent)
+        assert limit_error.code == "session_limit"
+        assert limit_error.recoverable is False
+
+        ended = receive_event(socket)
+        assert isinstance(ended, SessionEndedEvent)
+        assert ended.session_id == started.session_id
+        assert ended.duration_ms == 4 * 60 * 60 * 1000
+        assert app.state.session_manager.get(started.session_id) is None

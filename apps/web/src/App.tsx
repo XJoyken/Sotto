@@ -15,6 +15,7 @@ import {
   type ConnectionStatus,
   type SessionClient,
 } from "@/lib/sessionClient"
+import { BrowserWakeLockManager, type WakeLockManager } from "@/lib/wakeLock"
 
 type HealthResponse = {
   status: string
@@ -51,6 +52,7 @@ type AnswerRequest = {
 type AppProps = {
   createSessionClient?: () => SessionClient
   createAudioCapture?: () => AudioCapture
+  createWakeLock?: () => WakeLockManager
 }
 
 const connectionLabels: Record<ConnectionStatus, string> = {
@@ -77,6 +79,12 @@ const secondaryButtonClass =
 
 const microphoneError =
   "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
+
+const wakeLockUnavailableMessage =
+  "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии — иначе запись остановится."
+
+const inactiveTabMessage =
+  "Вкладка стала неактивной — запись остановлена. Вернитесь на вкладку и начните новую сессию."
 
 function formatTimestamp(milliseconds: number): string {
   const totalSeconds = Math.floor(milliseconds / 1000)
@@ -105,10 +113,12 @@ function upsertTranscriptEntry(
 export function App({
   createSessionClient = () => new WebSocketSessionClient(),
   createAudioCapture = () => new MicrophoneAudioCapture(),
+  createWakeLock = () => new BrowserWakeLockManager(),
 }: AppProps = {}) {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" })
   const [client] = useState<SessionClient>(createSessionClient)
   const [audioCapture] = useState<AudioCapture>(createAudioCapture)
+  const [wakeLock] = useState<WakeLockManager>(createWakeLock)
   const [connection, setConnection] = useState<ConnectionStatus>(() => client.getStatus())
   const [phase, setPhase] = useState<SessionPhase>("idle")
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -119,6 +129,9 @@ export function App({
   const [answer, setAnswer] = useState<AnswerState | null>(null)
   const [lastAnswerRequest, setLastAnswerRequest] = useState<AnswerRequest | null>(null)
   const [copied, setCopied] = useState(false)
+  const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
+  const [browserNotice, setBrowserNotice] = useState<string | null>(null)
+  const [connectionLost, setConnectionLost] = useState(false)
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
@@ -211,7 +224,10 @@ export function App({
           stopCapture()
           updatePhase("idle")
           setSessionId(null)
-          setErrorMessage("Соединение потеряно. Начните сессию заново.")
+          setErrorMessage(null)
+          setConnectionLost(true)
+          setBrowserNotice(null)
+          setWakeLockWarning(null)
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -231,6 +247,8 @@ export function App({
           setSessionId(event.sessionId)
           updatePhase("active")
           setErrorMessage(null)
+          setConnectionLost(false)
+          setBrowserNotice(null)
           setAnswer(null)
           setLastAnswerRequest(null)
           setCopied(false)
@@ -261,6 +279,7 @@ export function App({
           stopCapture()
           setSessionId(null)
           updatePhase("ended")
+          setWakeLockWarning(null)
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -331,6 +350,53 @@ export function App({
     answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
   }, [answer?.text])
 
+  useEffect(() => {
+    if (phase !== "active") {
+      wakeLock.release()
+      return
+    }
+
+    let cancelled = false
+    void wakeLock.request().then((granted) => {
+      if (!cancelled) {
+        setWakeLockWarning(granted ? null : wakeLockUnavailableMessage)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [phase, wakeLock])
+
+  useEffect(() => {
+    return () => {
+      wakeLock.release()
+    }
+  }, [wakeLock])
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        if (phaseRef.current === "active") {
+          stopCapture()
+          updatePhase("stopping")
+          client.send({ type: "session.stop" })
+          setBrowserNotice(inactiveTabMessage)
+          setWakeLockWarning(null)
+        }
+        return
+      }
+
+      if (phaseRef.current === "active") {
+        void wakeLock.request().then((granted) => {
+          setWakeLockWarning(granted ? null : wakeLockUnavailableMessage)
+        })
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
+  }, [client, stopCapture, updatePhase, wakeLock])
+
   function requestAnswer(useLastPhrase: boolean) {
     if (phaseRef.current !== "active") {
       return
@@ -378,8 +444,30 @@ export function App({
     }
   }
 
+  function handleRestart() {
+    if (
+      phaseRef.current === "connecting" ||
+      phaseRef.current === "active" ||
+      phaseRef.current === "stopping"
+    ) {
+      return
+    }
+    setConnectionLost(false)
+    setErrorMessage(null)
+    setBrowserNotice(null)
+    setAnswer(null)
+    setTranscript([])
+    setSessionId(null)
+    updatePhase("idle")
+    client.disconnect()
+    void handleStart()
+  }
+
   async function handleStart() {
     setErrorMessage(null)
+    setConnectionLost(false)
+    setBrowserNotice(null)
+    setWakeLockWarning(null)
     updatePhase("connecting")
 
     try {
@@ -416,6 +504,7 @@ export function App({
     }
     stopCapture()
     updatePhase("stopping")
+    setWakeLockWarning(null)
     client.send({ type: "session.stop" })
   }
 
@@ -430,7 +519,7 @@ export function App({
   const canAsk = phase === "active" && !answerStreaming
 
   return (
-    <main className="min-h-dvh bg-background px-4 py-10 sm:py-16">
+    <main className="safe-page min-h-dvh bg-background">
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
         <header className="space-y-2">
           <p className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">
@@ -447,7 +536,9 @@ export function App({
           <CardHeader>
             <CardTitle>Сессия</CardTitle>
             <CardDescription>
-              Контекст помогает ассистенту позже отвечать по теме лекции.
+              Контекст помогает ассистенту отвечать по теме лекции. Держите вкладку
+              активной и экран включённым: при сворачивании браузер останавливает
+              микрофон.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -479,6 +570,43 @@ export function App({
                 Сессия: <span className="font-medium">{phaseLabels[phase]}</span>
               </p>
             </div>
+
+            {wakeLockWarning !== null && (
+              <p
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                {wakeLockWarning}
+              </p>
+            )}
+
+            {browserNotice !== null && (
+              <p
+                role="alert"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                {browserNotice}
+              </p>
+            )}
+
+            {connectionLost && (
+              <div
+                role="alert"
+                className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between"
+              >
+                <p>
+                  <span className="font-semibold">Соединение потеряно.</span>{" "}
+                  Автоматического переподключения нет.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className={primaryButtonClass}
+                >
+                  Начать заново
+                </button>
+              </div>
+            )}
 
             {sessionId !== null && (
               <p className="text-xs text-muted-foreground">ID сессии: {sessionId}</p>
@@ -556,8 +684,8 @@ export function App({
                     <p
                       className={
                         entry.status === "final"
-                          ? "text-sm text-foreground"
-                          : "text-sm italic text-muted-foreground"
+                          ? "break-words text-sm text-foreground"
+                          : "break-words text-sm italic text-muted-foreground"
                       }
                     >
                       {entry.text}
@@ -586,7 +714,7 @@ export function App({
                 onChange={(event) => setQuestion(event.target.value)}
                 disabled={phase !== "active"}
                 placeholder="Что непонятно в лекции?"
-                className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
               <div className="flex flex-wrap gap-2">
                 <button
@@ -618,7 +746,7 @@ export function App({
               >
                 <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
                 <div aria-live="polite" className="space-y-1">
-                  <p className="whitespace-pre-wrap text-sm text-foreground">
+                  <p className="whitespace-pre-wrap break-words text-sm text-foreground">
                     {answer.text}
                     {answer.status === "streaming" && (
                       <span aria-hidden="true" className="ml-0.5 animate-pulse">

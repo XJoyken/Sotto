@@ -159,6 +159,31 @@ def create_app(
             finally:
                 answer_task = None
 
+        async def end_session_for_limit() -> None:
+            nonlocal session_id, pipeline, transcript
+            await stop_answer()
+            if pipeline is not None:
+                await pipeline.stop()
+                pipeline = None
+            ended = session_manager.end(session_id) if session_id is not None else None
+            session_id = None
+            transcript = None
+            await sink.send(
+                _error(
+                    code="session_limit",
+                    message="Максимальная длительность сессии — 4 часа.",
+                    recoverable=False,
+                )
+            )
+            if ended is not None:
+                await sink.send(
+                    SessionEndedEvent(
+                        type="session.ended",
+                        session_id=ended.session.session_id,
+                        duration_ms=ended.duration_ms,
+                    )
+                )
+
         try:
             while True:
                 message = await websocket.receive()
@@ -167,6 +192,11 @@ def create_app(
 
                 raw_bytes = message.get("bytes")
                 if raw_bytes is not None:
+                    if session_id is not None:
+                        session = session_manager.get(session_id)
+                        if session is not None and session_manager.is_over_duration_limit(session):
+                            await end_session_for_limit()
+                            continue
                     await _handle_audio_frame(
                         raw_bytes,
                         sink=sink,
@@ -207,28 +237,7 @@ def create_app(
                     if session is None:
                         session_id = None
                     elif session_manager.is_over_duration_limit(session):
-                        await stop_answer()
-                        if pipeline is not None:
-                            await pipeline.stop()
-                            pipeline = None
-                        ended = session_manager.end(session_id)
-                        session_id = None
-                        transcript = None
-                        await sink.send(
-                            _error(
-                                code="session_limit",
-                                message="Максимальная длительность сессии — 4 часа.",
-                                recoverable=False,
-                            )
-                        )
-                        if ended is not None:
-                            await sink.send(
-                                SessionEndedEvent(
-                                    type="session.ended",
-                                    session_id=ended.session.session_id,
-                                    duration_ms=ended.duration_ms,
-                                )
-                            )
+                        await end_session_for_limit()
                         continue
 
                 if isinstance(event, SessionStartEvent):
