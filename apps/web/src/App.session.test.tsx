@@ -1005,7 +1005,10 @@ describe("session UI with a fake SessionClient", () => {
       client.emit({ type: "answer.done", answerId: "answer-1", text: "Это ответ." }),
     )
 
-    expect(answer).toHaveAttribute("data-status", "done")
+    const finished = screen.getByTestId("answer-answer-1")
+    expect(finished).toHaveAttribute("data-status", "done")
+    expect(finished).toHaveTextContent("Это ответ.")
+    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
     expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
   })
@@ -1201,7 +1204,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
   })
 
-  it("copies and closes the answer card", async () => {
+  it("copies the finished answer from the feed and keeps it there", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -1225,16 +1228,16 @@ describe("session UI with a fake SessionClient", () => {
       }),
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Копировать" }))
+    const card = screen.getByTestId("answer-answer-3")
+    fireEvent.click(within(card).getByRole("button", { name: "Копировать" }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("Полный ответ."))
-    expect(screen.getByRole("button", { name: "Скопировано" })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Закрыть" }))
-    expect(screen.queryByTestId("answer")).not.toBeInTheDocument()
-    expect(screen.getByText("Ответ появится здесь.")).toBeInTheDocument()
+    expect(
+      within(card).getByRole("button", { name: "Скопировано" }),
+    ).toBeInTheDocument()
+    expect(card).toHaveTextContent("Полный ответ.")
   })
 
-  it("shows an LLM error in the card and retries the same request", async () => {
+  it("shows an LLM error as a feed record and unblocks the question card", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -1258,23 +1261,18 @@ describe("session UI with a fake SessionClient", () => {
       }),
     )
 
-    const answer = screen.getByTestId("answer")
+    const answer = screen.getByTestId("answer-answer-4")
     expect(answer).toHaveAttribute("data-status", "error")
+    expect(answer).toHaveTextContent("Вопрос: Почему небо голубое?")
     expect(within(answer).getByRole("alert")).toHaveTextContent(
       "Не удалось получить ответ.",
     )
     expect(screen.getAllByRole("alert")).toHaveLength(1)
     expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
     expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Повторить" }))
-
-    expect(client.sentEvents.at(-1)).toEqual({
-      type: "answer.request",
-      question: "Почему небо голубое?",
-    })
-    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
-    expect(screen.getByText("Готовлю ответ…")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Повторить" }),
+    ).not.toBeInTheDocument()
   })
 
   it("shows no_question as a banner without creating an answer card", async () => {

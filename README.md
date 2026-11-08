@@ -68,9 +68,11 @@ Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the A
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
-are removed. The answer card sends a typed question (or asks about the latest final phrase), can answer
-detected spoken questions automatically, and shows the streamed response from the fake LLM by
-default; set `LLM_PROVIDER=gemini` to use the real Gemini adapter. Answers that need general
+are removed. The question card sends a typed question (or asks about the latest final phrase), can
+answer detected spoken questions automatically, and streams the response from the fake LLM by
+default into an answer feed below the card; set `LLM_PROVIDER=gemini` to use the real Gemini
+adapter. The feed keeps every answer of the session newest first, collapses older answers to their
+question, and restores the stored history after a reload; reset clears it. Answers that need general
 knowledge instead of lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
 scroll area. Lecture materials accept PDF, PPTX, DOCX, TXT and MD slides plus JPEG, PNG, WebP and GIF
 board photos: up to 50 MB per file, 10 files and 150 MB per session. Materials can be added before
@@ -417,10 +419,14 @@ same interface.
   instead of answer text. Interrupted answers and answers cancelled by reset are not stored.
   `answer.history` returns the stored list on restore; reset clears it, and idle expiry or a server
   restart drops it with the session.
-- An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and
-  offers a retry. Pausing recording or restoring the session leaves an in-flight answer running;
-  reset and a lost socket cancel it.
-- The answer card supports copy and close, and announces updates through `aria-live`.
+- An LLM error returns a recoverable `llm_failed` and becomes an error record: the feed keeps the
+  question and the error text instead of answer text. A lost socket records the in-flight answer as
+  an error until the next restore replaces the feed with the stored history.
+- The streaming answer appears at the top of the feed and announces deltas through `aria-live`.
+  Every finished answer shows its question, time and text, collapses to the question when a newer
+  answer arrives, expands on tap and supports copy. Copying strips the general answer marker.
+- Pausing recording finalizes the in-flight answer into the feed; restoring the session replaces the
+  feed with the stored history; reset clears it.
 - The model never refuses for lack of context. Without lecture data it answers from general
   knowledge, starting the answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips the marker and shows an
   “Общий ответ” badge; copying uses the clean text.

@@ -7,6 +7,7 @@ import {
   type DragEvent,
 } from "react"
 
+import { AnswerFeed, type StreamingAnswer } from "@/components/answer-feed"
 import { Badge } from "@/components/ui/badge"
 import {
   Card,
@@ -18,7 +19,7 @@ import {
 import { MaterialCard } from "@/components/material-card"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
-import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
+import { MAX_CONTEXT_CHARS, type AnswerRecord } from "@/lib/contracts"
 import { responseError } from "@/lib/http"
 import {
   MATERIAL_ACCEPT,
@@ -67,18 +68,6 @@ type TranscriptEntry = {
   startMs: number
   endMs: number
   status: "partial" | "final"
-}
-
-type AnswerState = {
-  answerId: string
-  question: string
-  text: string
-  status: "streaming" | "done" | "error"
-  errorMessage: string | null
-}
-
-type AnswerRequest = {
-  question?: string
 }
 
 type AppProps = {
@@ -195,6 +184,24 @@ function upsertTranscriptEntry(
   return next.sort((left, right) => left.startMs - right.startMs)
 }
 
+function prependAnswer(
+  entries: AnswerRecord[],
+  record: AnswerRecord,
+): AnswerRecord[] {
+  return [record, ...entries.filter((entry) => entry.answerId !== record.answerId)]
+}
+
+function sortAnswersNewestFirst(entries: AnswerRecord[]): AnswerRecord[] {
+  return [...entries].sort((left, right) => {
+    const leftTime = Date.parse(left.createdAt)
+    const rightTime = Date.parse(right.createdAt)
+    if (Number.isNaN(leftTime) || Number.isNaN(rightTime) || leftTime === rightTime) {
+      return 0
+    }
+    return rightTime - leftTime
+  })
+}
+
 export function App({
   createSessionClient = () => new WebSocketSessionClient(),
   createAudioCapture = () => new MicrophoneAudioCapture(),
@@ -212,10 +219,15 @@ export function App({
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
   const [question, setQuestion] = useState("")
-  const [answer, setAnswer] = useState<AnswerState | null>(null)
+  const [answers, setAnswers] = useState<AnswerRecord[]>([])
+  const [streamingAnswer, setStreamingAnswer] = useState<StreamingAnswer | null>(
+    null,
+  )
+  const [expandedAnswerIds, setExpandedAnswerIds] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null)
   const [answerPreparing, setAnswerPreparing] = useState(false)
-  const [lastAnswerRequest, setLastAnswerRequest] = useState<AnswerRequest | null>(null)
-  const [copied, setCopied] = useState(false)
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
@@ -244,9 +256,8 @@ export function App({
   const startingRef = useRef(false)
   const captureRunningRef = useRef(false)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
-  const answerEndRef = useRef<HTMLDivElement | null>(null)
   const autoAnswerEnabledRef = useRef(autoAnswerEnabled)
-  const answerRef = useRef<AnswerState | null>(null)
+  const answerRef = useRef<StreamingAnswer | null>(null)
   const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
   const answerRequestInFlightRef = useRef(false)
   const finalSegmentsRef = useRef(new Set<string>())
@@ -256,6 +267,20 @@ export function App({
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
     setPhase(next)
+  }, [])
+
+  const recordAnswer = useCallback((record: AnswerRecord) => {
+    setAnswers((previous) => prependAnswer(previous, record))
+    setExpandedAnswerIds(new Set([record.answerId]))
+    setCopiedAnswerId(null)
+  }, [])
+
+  const clearAnswers = useCallback(() => {
+    answerRef.current = null
+    setAnswers([])
+    setStreamingAnswer(null)
+    setExpandedAnswerIds(new Set())
+    setCopiedAnswerId(null)
   }, [])
 
   const stopCapture = useCallback(() => {
@@ -381,15 +406,14 @@ export function App({
     setResetConfirmOpen(false)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
-    setAnswer(null)
-    setLastAnswerRequest(null)
+    clearAnswers()
     updatePhase("connecting")
     if (client.getStatus() === "open") {
       sendStart()
     } else {
       client.connect()
     }
-  }, [client, sendStart, updatePhase])
+  }, [clearAnswers, client, sendStart, updatePhase])
 
   useEffect(() => {
     const unsubscribeStatus = client.onStatusChange((status) => {
@@ -417,15 +441,19 @@ export function App({
           setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setAnswer((previous) =>
-            previous?.status === "streaming"
-              ? {
-                  ...previous,
-                  status: "error",
-                  errorMessage: "Соединение потеряно.",
-                }
-              : previous,
-          )
+          const activeAnswer = answerRef.current
+          if (activeAnswer !== null) {
+            recordAnswer({
+              answerId: activeAnswer.answerId,
+              question: activeAnswer.question,
+              status: "error",
+              text: null,
+              error: "Соединение потеряно.",
+              createdAt: new Date().toISOString(),
+            })
+            answerRef.current = null
+            setStreamingAnswer(null)
+          }
         }
       }
     })
@@ -454,11 +482,7 @@ export function App({
           syncedContextRef.current = serverContext
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setAnswer((previous) =>
-            previous?.status === "streaming"
-              ? { ...previous, status: "done" }
-              : previous,
-          )
+          clearAnswers()
           if (hasPendingContext) {
             sendContextUpdate(pendingContext)
           }
@@ -475,9 +499,6 @@ export function App({
             materialFilesRef.current = []
             setMaterialFiles([])
             setMaterialError(null)
-            setAnswer(null)
-            setLastAnswerRequest(null)
-            setCopied(false)
             if (previousSessionId !== null && previousSessionId !== event.sessionId) {
               setQuestion("")
             }
@@ -488,6 +509,17 @@ export function App({
           } else {
             updatePhase("ready")
           }
+          break
+        }
+        case "answer.history": {
+          const ordered = sortAnswersNewestFirst(event.answers)
+          answerRef.current = null
+          setStreamingAnswer(null)
+          setAnswers(ordered)
+          setExpandedAnswerIds(
+            new Set(ordered.length > 0 ? [ordered[0].answerId] : []),
+          )
+          setCopiedAnswerId(null)
           break
         }
         case "transcript.partial":
@@ -521,7 +553,7 @@ export function App({
               !alreadyFinal &&
               autoAnswerEnabledRef.current &&
               phaseRef.current === "active" &&
-              answerRef.current?.status !== "streaming" &&
+              answerRef.current === null &&
               !answerRequestInFlightRef.current &&
               focusedQuestion !== null &&
               (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
@@ -529,10 +561,8 @@ export function App({
               lastAutoQuestionRef.current = { at: now }
               answerRequestInFlightRef.current = true
               setAnswerPreparing(true)
-              setLastAnswerRequest({ question: focusedQuestion })
               setErrorMessage(null)
-              setAnswer(null)
-              setCopied(false)
+              setCopiedAnswerId(null)
               client.send({ type: "answer.request", question: focusedQuestion })
             }
           }
@@ -545,11 +575,23 @@ export function App({
           setMicrophone("off")
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setAnswer((previous) =>
-            previous?.status === "streaming"
-              ? { ...previous, status: "done" }
-              : previous,
-          )
+          {
+            const pausedAnswer = answerRef.current
+            if (pausedAnswer !== null) {
+              if (pausedAnswer.text !== "") {
+                recordAnswer({
+                  answerId: pausedAnswer.answerId,
+                  question: pausedAnswer.question,
+                  status: "done",
+                  text: pausedAnswer.text,
+                  error: null,
+                  createdAt: new Date().toISOString(),
+                })
+              }
+              answerRef.current = null
+              setStreamingAnswer(null)
+            }
+          }
           break
         case "session.ended":
           if (
@@ -573,57 +615,80 @@ export function App({
           setMaterialError(null)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setAnswer((previous) =>
-            previous?.status === "streaming"
-              ? {
-                  ...previous,
-                  status: "error",
-                  errorMessage: "Сессия завершена.",
-                }
-              : previous,
-          )
+          clearAnswers()
           break
-        case "answer.started":
-          answerRequestInFlightRef.current = false
-          setAnswerPreparing(false)
-          setAnswer({
+        case "answer.started": {
+          const startedAnswer: StreamingAnswer = {
             answerId: event.answerId,
             question: event.question,
             text: "",
-            status: "streaming",
-            errorMessage: null,
-          })
-          setCopied(false)
-          break
-        case "answer.delta":
-          setAnswer((previous) =>
-            previous?.answerId === event.answerId
-              ? { ...previous, text: previous.text + event.text }
-              : previous,
-          )
-          break
-        case "answer.done":
+            startedAt: new Date().toISOString(),
+          }
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setAnswer((previous) =>
-            previous?.answerId === event.answerId
-              ? { ...previous, text: event.text, status: "done" }
-              : previous,
-          )
+          answerRef.current = startedAnswer
+          setStreamingAnswer(startedAnswer)
+          setExpandedAnswerIds(new Set())
+          setCopiedAnswerId(null)
           break
+        }
+        case "answer.delta": {
+          const activeAnswer = answerRef.current
+          if (activeAnswer !== null && activeAnswer.answerId === event.answerId) {
+            const next = {
+              ...activeAnswer,
+              text: activeAnswer.text + event.text,
+            }
+            answerRef.current = next
+            setStreamingAnswer(next)
+          }
+          break
+        }
+        case "answer.done": {
+          answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
+          const activeAnswer = answerRef.current
+          answerRef.current = null
+          setStreamingAnswer(null)
+          if (activeAnswer !== null && activeAnswer.answerId === event.answerId) {
+            recordAnswer({
+              answerId: event.answerId,
+              question: activeAnswer.question,
+              status: "done",
+              text: event.text,
+              error: null,
+              createdAt: new Date().toISOString(),
+            })
+          } else {
+            setAnswers((previous) =>
+              previous.map((entry) =>
+                entry.answerId === event.answerId
+                  ? { ...entry, status: "done", text: event.text, error: null }
+                  : entry,
+              ),
+            )
+          }
+          break
+        }
         case "error":
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
           if (event.code === "llm_failed") {
-            setAnswer((previous) =>
-              previous === null
-                ? previous
-                : {
-                    ...previous,
-                    status: "error",
-                    errorMessage: event.message,
-                  },
-            )
+            const activeAnswer = answerRef.current
+            answerRef.current = null
+            setStreamingAnswer(null)
+            if (activeAnswer !== null) {
+              recordAnswer({
+                answerId: activeAnswer.answerId,
+                question: activeAnswer.question,
+                status: "error",
+                text: null,
+                error: event.message,
+                createdAt: new Date().toISOString(),
+              })
+            } else {
+              setErrorMessage(event.message)
+            }
           } else if (event.code === "session_not_found") {
             recoverMissingSession()
           } else {
@@ -645,8 +710,10 @@ export function App({
     }
   }, [
     attachSession,
+    clearAnswers,
     client,
     loadSessionMaterials,
+    recordAnswer,
     recoverMissingSession,
     sendContextUpdate,
     stopCapture,
@@ -669,16 +736,12 @@ export function App({
   }, [autoAnswerEnabled])
 
   useEffect(() => {
-    answerRef.current = answer
-  }, [answer])
+    answerRef.current = streamingAnswer
+  }, [streamingAnswer])
 
   useEffect(() => {
     materialFilesRef.current = materialFiles
   }, [materialFiles])
-
-  useEffect(() => {
-    answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
-  }, [answer?.text])
 
   useEffect(() => {
     if (phase !== "active") {
@@ -728,64 +791,49 @@ export function App({
     if (
       !isSessionAlive(phaseRef.current) ||
       answerRequestInFlightRef.current ||
-      answerRef.current?.status === "streaming"
+      answerRef.current !== null
     ) {
       return
     }
     const trimmed = question.trim()
     const transcriptTail =
       trimmed === "" ? lastSentences(transcript.map((entry) => entry.text)) : ""
-    const request: AnswerRequest =
-      trimmed !== ""
-        ? { question: trimmed }
-        : transcriptTail !== ""
-          ? { question: transcriptTail }
-          : {}
-    setLastAnswerRequest(request)
+    const questionText =
+      trimmed !== "" ? trimmed : transcriptTail !== "" ? transcriptTail : null
     setErrorMessage(null)
-    setAnswer(null)
-    setCopied(false)
+    setCopiedAnswerId(null)
     answerRequestInFlightRef.current = true
     setAnswerPreparing(true)
-    if (request.question === undefined) {
+    if (questionText === null) {
       client.send({ type: "answer.request" })
     } else {
-      client.send({ type: "answer.request", question: request.question })
+      client.send({ type: "answer.request", question: questionText })
     }
   }
 
-  function retryAnswer() {
-    if (
-      lastAnswerRequest === null ||
-      !isSessionAlive(phaseRef.current) ||
-      answerRequestInFlightRef.current ||
-      answerRef.current?.status === "streaming"
-    ) {
-      return
-    }
-    setErrorMessage(null)
-    setAnswer(null)
-    setCopied(false)
-    answerRequestInFlightRef.current = true
-    setAnswerPreparing(true)
-    if (lastAnswerRequest.question === undefined) {
-      client.send({ type: "answer.request" })
-    } else {
-      client.send({ type: "answer.request", question: lastAnswerRequest.question })
-    }
+  function handleToggleAnswer(answerId: string) {
+    setExpandedAnswerIds((previous) => {
+      const next = new Set(previous)
+      if (next.has(answerId)) {
+        next.delete(answerId)
+      } else {
+        next.add(answerId)
+      }
+      return next
+    })
   }
 
-  async function handleCopyAnswer() {
-    if (answer === null) {
-      return
-    }
-    const presented = presentAnswer(answer.text)
+  async function handleCopyAnswer(
+    answerId: string,
+    rawText: string | null,
+  ): Promise<void> {
+    const presented = presentAnswer(rawText ?? "")
     if (presented.text === "") {
       return
     }
     try {
       await navigator.clipboard.writeText(presented.text)
-      setCopied(true)
+      setCopiedAnswerId(answerId)
     } catch {
       setErrorMessage("Не удалось скопировать ответ. Скопируйте текст вручную.")
     }
@@ -1063,11 +1111,9 @@ export function App({
     phase === "disconnected"
   const sessionAlive = isSessionAlive(phase)
   const canUploadMaterials = sessionId !== null && !uploadingMaterials
-  const presentedAnswer = answer === null ? null : presentAnswer(answer.text)
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
-  const answerStreaming = answer?.status === "streaming"
-  const answerBusy = answerPreparing || answerStreaming
+  const answerBusy = answerPreparing || streamingAnswer !== null
   const canAsk = sessionAlive && !answerBusy
   const recognitionLabel =
     phase === "active"
@@ -1472,77 +1518,29 @@ export function App({
                 стенограммы.
               </p>
             </div>
+          </CardContent>
+        </Card>
 
-            {answer === null ? (
-              <p className="text-sm text-muted-foreground">Ответ появится здесь.</p>
-            ) : (
-              <div
-                data-testid="answer"
-                data-status={answer.status}
-                data-general={presentedAnswer?.isGeneral ?? false}
-                className="space-y-3 rounded-lg border bg-muted/30 px-4 py-3"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
-                  {presentedAnswer?.isGeneral === true && (
-                    <Badge variant="secondary" data-testid="general-answer-badge">
-                      Общий ответ
-                    </Badge>
-                  )}
-                </div>
-                <div aria-live="polite" className="space-y-1">
-                  <p className="whitespace-pre-wrap break-words text-sm text-foreground">
-                    {presentedAnswer?.text ?? ""}
-                    {answer.status === "streaming" && (
-                      <span aria-hidden="true" className="ml-0.5 animate-pulse">
-                        ▍
-                      </span>
-                    )}
-                  </p>
-                  <div ref={answerEndRef} />
-                </div>
-
-                {answer.status === "error" && answer.errorMessage !== null && (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-                  >
-                    {answer.errorMessage}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap gap-2 text-sm">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyAnswer()}
-                    disabled={(presentedAnswer?.text ?? "") === ""}
-                    className={secondaryButtonClass}
-                  >
-                    {copied ? "Скопировано" : "Копировать"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAnswer(null)
-                      setCopied(false)
-                    }}
-                    className={secondaryButtonClass}
-                  >
-                    Закрыть
-                  </button>
-                  {answer.status === "error" && lastAnswerRequest !== null && (
-                    <button
-                      type="button"
-                      onClick={retryAnswer}
-                      disabled={!canAsk}
-                      className={primaryButtonClass}
-                    >
-                      Повторить
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+        <Card>
+          <CardHeader>
+            <CardTitle>Ответы</CardTitle>
+            <CardDescription>
+              Все ответы текущей лекционной сессии от новых к старым. Свежий ответ
+              развёрнут, старые свёрнуты до вопроса: коснитесь вопроса, чтобы
+              перечитать ответ.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <AnswerFeed
+              streaming={streamingAnswer}
+              answers={answers}
+              expandedAnswerIds={expandedAnswerIds}
+              copiedAnswerId={copiedAnswerId}
+              onToggleAnswer={handleToggleAnswer}
+              onCopyAnswer={(answerId, text) => {
+                void handleCopyAnswer(answerId, text)
+              }}
+            />
           </CardContent>
         </Card>
 
