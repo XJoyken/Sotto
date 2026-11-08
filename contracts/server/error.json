@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "invalid_event",
+  "message": "Некорректное событие.",
+  "recoverable": true
+}

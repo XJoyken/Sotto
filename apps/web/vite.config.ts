@@ -8,6 +8,8 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url))
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, repoRoot, "")
 
+  const apiTarget = env.VITE_API_PROXY_TARGET || "http://localhost:8000"
+
   return {
     plugins: [react()],
     envDir: repoRoot,
@@ -21,8 +23,13 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         "/api": {
-          target: env.VITE_API_PROXY_TARGET || "http://localhost:8000",
+          target: apiTarget,
           changeOrigin: true,
+        },
+        "/ws": {
+          target: apiTarget,
+          changeOrigin: true,
+          ws: true,
         },
       },
     },

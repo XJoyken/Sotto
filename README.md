@@ -2,8 +2,8 @@
 
 Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answers
 questions from the lecture context. This repository currently contains the walking-skeleton
-foundation — a web app, an API, shared root commands, and CI. Audio, WebSocket, ASR, and LLM
-integrations arrive in later tickets.
+foundation plus the typed WebSocket session contract: a web app, an API, shared JSON fixtures,
+shared root commands, and CI. Audio capture, ASR, and LLM integrations arrive in later tickets.
 
 ## Prerequisites
 
@@ -46,9 +46,11 @@ This starts both processes and streams their logs:
 - API (FastAPI + Uvicorn): <http://127.0.0.1:8000> — health check at `/api/health`.
 - Web (Vite): <http://localhost:5173> — open this in the browser.
 
-In development Vite proxies `/api` to the API, so the browser talks to a single origin. The
-home page requests `/api/health` and shows the API status and version returned by the real
-endpoint. Stopping either process stops both (`concurrently --kill-others`).
+In development Vite proxies both `/api` and the WebSocket endpoint `/ws` to the API, so the
+browser talks to a single origin (no CORS or mixed content). The home page requests
+`/api/health` and shows the API status and version returned by the real endpoint. The session
+card opens `/ws`, starts an in-memory lecture session, sends the optional lecture context, and
+stops the session again. Stopping either process stops both (`concurrently --kill-others`).
 
 ## Root commands
 
@@ -86,7 +88,7 @@ gitignored; only `.env.example` is committed.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `VITE_API_PROXY_TARGET` | `http://localhost:8000` | Target of the Vite dev-server proxy for `/api`. |
+| `VITE_API_PROXY_TARGET` | `http://localhost:8000` | Target of the Vite dev-server proxy for `/api` and `/ws`. |
 
 The provider variables listed as comments in `.env.example` (`GROQ_API_KEY`,
 `GEMINI_API_KEY`, provider selection, log settings) will be wired up in later tickets.
@@ -99,24 +101,65 @@ The provider variables listed as comments in `.env.example` (`GROQ_API_KEY`,
 │   ├── api/                  FastAPI application (Python 3.13, uv)
 │   │   ├── app/
 │   │   │   ├── __init__.py   Package version
-│   │   │   └── main.py       App factory and /api/health endpoint
-│   │   ├── tests/            pytest suite
+│   │   │   ├── events.py     Pydantic event contract
+│   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
+│   │   │   └── main.py       App factory, /api/health, /ws endpoint
+│   │   ├── tests/            pytest suite (health, contract, WebSocket lifecycle)
 │   │   ├── pyproject.toml    Dependencies, Ruff, mypy, pytest config
 │   │   └── .python-version   Pins Python 3.13 for uv
 │   └── web/                  Vite + React + TypeScript app
 │       ├── src/
 │       │   ├── components/ui/  shadcn/ui components (Card, Badge)
-│       │   ├── lib/            Shared helpers (cn)
-│       │   ├── App.tsx         Health-status screen
-│       │   ├── App.test.tsx    RTL test with mocked fetch
+│       │   ├── lib/            cn, Zod contract, SessionClient
+│       │   ├── test/           Fake SessionClient and fixture loader
+│       │   ├── App.tsx         API status and session screen
 │       │   └── main.tsx        Entry point
 │       ├── components.json   shadcn/ui configuration
 │       ├── tailwind.config.js
-│       └── vite.config.ts    Dev proxy and Vitest config
+│       └── vite.config.ts    Dev proxy (/api, /ws) and Vitest config
+├── contracts/
+│   ├── client/               One JSON fixture per client event
+│   └── server/               One JSON fixture per server event
 ├── .github/workflows/ci.yml  Backend and frontend CI jobs
 ├── .env.example
 └── package.json              npm workspaces and root commands
 ```
+
+## WebSocket contract and session lifecycle
+
+The single browser/server seam is `GET /ws`. Every JSON event has a `type` field; both sides
+validate events against the same shapes:
+
+- API: Pydantic discriminated unions in `apps/api/app/events.py`.
+- Web: Zod discriminated unions in `apps/web/src/lib/contracts.ts`.
+- Source of truth: one JSON fixture per event under `contracts/client/` and `contracts/server/`.
+  Both test suites validate every fixture, so changing a shape without updating the fixtures and
+  both schemas fails CI.
+
+Client events currently handled: `session.start` (optional `context`, at most 4000 characters)
+and `session.stop`. `answer.request` is part of the fixed contract but its answer flow arrives in
+a later ticket. Server events defined by the contract: `session.started`, `transcript.partial`,
+`transcript.final`, `answer.started`, `answer.delta`, `answer.done`, `error`, and `session.ended`.
+
+Session behavior:
+
+- `session.start` creates an in-memory session and returns `session.started` with a unique
+  `sessionId` and ISO 8601 `startedAt`.
+- `session.stop` returns `session.ended` with `durationMs` and removes the session. Starting again
+  on the same socket creates a fresh session.
+- Invalid JSON, unknown event types, a context longer than 4000 characters, and lifecycle events
+  before `session.start` return an `error` (`invalid_event`) and keep the socket open.
+- Closing the socket removes its session.
+- The maximum session duration is 4 hours: the server sends `session_limit`, then `session.ended`,
+  and clears the session. The clock and limits are injectable, so tests advance time instead of
+  waiting.
+- A background sweeper removes sessions idle for 2 hours. Tests use a controlled clock and a short
+  sweeper interval.
+
+The browser talks to the same origin: Vite proxies `/ws` (with WebSocket support) to the API. The
+UI uses the typed `SessionClient` interface from `apps/web/src/lib/sessionClient.ts`; the real
+implementation wraps `WebSocket`, and UI tests substitute an in-memory fake that implements the
+same interface.
 
 ## CI
 
@@ -126,5 +169,6 @@ GitHub Actions runs on every push and pull request to `main`:
   `pytest`.
 - **Frontend** — `npm ci`, ESLint, `tsc --noEmit`, Vitest, production build.
 
-No API keys or secrets are needed in CI; the current tests use the FastAPI test client and a
-mocked `fetch`.
+No API keys or secrets are needed in CI. Backend tests use the FastAPI test client and an
+injected clock; frontend tests use a fake `SessionClient` and a mocked `fetch`. Both jobs
+validate the shared `contracts/` fixtures.
