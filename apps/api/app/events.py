@@ -59,6 +59,11 @@ class SessionStopEvent(ContractModel):
     type: Literal["session.stop"]
 
 
+class SessionContextEvent(ContractModel):
+    type: Literal["session.context"]
+    context: str = Field(max_length=MAX_CONTEXT_CHARS)
+
+
 # --- Server -> client -------------------------------------------------------
 
 
@@ -127,7 +132,8 @@ type ClientEvent = Annotated[
     | SessionResumeEvent
     | SessionResetEvent
     | AnswerRequestEvent
-    | SessionStopEvent,
+    | SessionStopEvent
+    | SessionContextEvent,
     Field(discriminator="type"),
 ]
 
