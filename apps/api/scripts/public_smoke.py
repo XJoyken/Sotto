@@ -25,7 +25,7 @@ from websockets.sync.client import connect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.smoke import access_headers, health_url, websocket_url  # noqa: E402
+from app.smoke import access_headers, health_url, spa_url, websocket_url  # noqa: E402
 
 
 def _receive_json(socket: Any, timeout: float) -> dict[str, Any]:
@@ -56,6 +56,22 @@ def check_health(client: httpx.Client, base_url: str) -> None:
         f"health: ok version={body.get('version', '?')} "
         f"http_ms={elapsed_ms:.0f} url={health_url(base_url)}"
     )
+
+
+def check_spa(client: httpx.Client, base_url: str) -> None:
+    url = spa_url(base_url)
+    started = time.perf_counter()
+    response = client.get(url)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    content_type = response.headers.get("content-type", "")
+
+    if response.status_code != 200 or "text/html" not in content_type:
+        raise RuntimeError(
+            f"spa root returned HTTP {response.status_code} "
+            f"({content_type or 'no content type'}); check the Caddy web root"
+        )
+
+    print(f"spa: ok http_ms={elapsed_ms:.0f} url={url}")
 
 
 def check_websocket(base_url: str, headers: dict[str, str], timeout: float) -> None:
@@ -104,6 +120,7 @@ def main() -> int:
             follow_redirects=False,
         ) as client:
             check_health(client, args.base_url)
+            check_spa(client, args.base_url)
         check_websocket(args.base_url, headers, args.timeout)
     except (RuntimeError, ValueError, OSError, TimeoutError, WebSocketException) as exc:
         print(f"smoke failed: {exc}", file=sys.stderr)

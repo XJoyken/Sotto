@@ -18,7 +18,8 @@ Only SSH is open on the Oracle VM. Cloudflare terminates TLS and keeps the origi
 
 Artifacts in this directory:
 
-- `Caddyfile` — static SPA, API and WebSocket proxy.
+- `Caddyfile`: static SPA, API and WebSocket proxy. The web root defaults to
+  `/opt/sotto/apps/web/dist`; set `SOTTO_WEB_ROOT` to override it, for example on the Mac fallback.
 - `sotto-api.service` — systemd unit for FastAPI.
 - `cloudflared.yml` — named-tunnel ingress example.
 - `sotto.env.example` — production environment template.
@@ -252,7 +253,8 @@ The same hostname can point at a laptop:
 
 1. Install Caddy, Node, `uv`, `cloudflared` and LibreOffice (`brew install --cask libreoffice`)
    locally.
-2. Run the API on `127.0.0.1:8000`, the web build behind Caddy on `127.0.0.1:8080`.
+2. Run the API on `127.0.0.1:8000` and start Caddy with the local web root:
+   `SOTTO_WEB_ROOT="$PWD/apps/web/dist" caddy run --config deploy/Caddyfile`.
 3. Copy the same tunnel credentials to the laptop and run `cloudflared tunnel run sotto`.
 4. Stop the Oracle connector so only one connector is active.
 5. Verify `https://sotto.xjoyken.dev/api/health` and a WebSocket session.
