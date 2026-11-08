@@ -42,4 +42,13 @@ describe("presentAnswer", () => {
       pendingMarker: false,
     })
   })
+
+  it("does not touch a marker in the middle of an answer", () => {
+    const text = "По лекции: НЕТ ДАННЫХ ЛЕКЦИИ: это просто цитата."
+    expect(presentAnswer(text)).toEqual({
+      text,
+      isGeneral: false,
+      pendingMarker: false,
+    })
+  })
 })

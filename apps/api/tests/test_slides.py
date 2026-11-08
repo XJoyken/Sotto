@@ -139,9 +139,6 @@ def test_upload_list_delete_and_missing_session() -> None:
         assert files[0]["name"] == "лекция.txt"
         assert files[0]["size"] > 0
 
-        listed = client.get("/api/slides", headers={"X-Session-Id": session.session_id})
-        assert listed.json()["files"][0]["id"] == files[0]["id"]
-
         deleted = client.delete(
             f"/api/slides/{files[0]['id']}",
             headers={"X-Session-Id": session.session_id},
@@ -231,6 +228,26 @@ def test_slides_are_gone_after_session_end() -> None:
             if event.type == "session.ended":
                 break
 
-        response = client.get("/api/slides", headers={"X-Session-Id": session_id})
+        response = client.delete(
+            "/api/slides/anything", headers={"X-Session-Id": session_id}
+        )
 
     assert response.status_code == 404
+
+
+def test_endpoint_rejects_oversized_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.main.MAX_FILE_BYTES", 5)
+    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/slides",
+            headers={
+                "X-Session-Id": session.session_id,
+                "X-Filename": "notes.txt",
+            },
+            content=b"123456",
+        )
+
+    assert response.status_code == 413

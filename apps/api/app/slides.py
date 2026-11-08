@@ -85,9 +85,6 @@ class SessionSlides:
                 return True
         return False
 
-    def clear(self) -> None:
-        self._files.clear()
-
     def prompt_excerpt(self) -> str:
         if not self._files:
             return ""

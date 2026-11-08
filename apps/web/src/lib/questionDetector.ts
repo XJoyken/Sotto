@@ -46,10 +46,3 @@ export function looksLikeQuestion(text: string): boolean {
   const tokens = lower.match(/[\p{L}\p{N}]+/gu) ?? []
   return tokens.some((token) => SINGLE_WORDS.has(token))
 }
-
-export function normalizeQuestion(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-}

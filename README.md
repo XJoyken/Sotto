@@ -334,8 +334,8 @@ in the walking-skeleton tickets.
 
 ## WebSocket contract and session lifecycle
 
-The single browser/server seam is `GET /ws`. Every JSON event has a `type` field; both sides
-validate events against the same shapes:
+The realtime browser/server seam is `GET /ws`. Slide uploads use the REST endpoints described
+below. Every JSON event has a `type` field; both sides validate events against the same shapes:
 
 - API: Pydantic discriminated unions in `apps/api/app/events.py`.
 - Web: Zod discriminated unions in `apps/web/src/lib/contracts.ts`.
@@ -395,7 +395,7 @@ same interface.
 ### Slide uploads
 
 - `POST /api/slides` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
-- `GET /api/slides` lists the session files and `DELETE /api/slides/{fileId}` removes one.
+- `DELETE /api/slides/{fileId}` removes a file.
 - Supported formats: PDF, PPTX, DOCX, TXT, MD; up to 50 MB per file, 5 files and 150 MB per session.
 - Text is parsed in memory, capped at 100k characters per file and 200k per session, and included
   in the LLM prompt under “Слайды лекции”. Files never touch disk and disappear with the session.
