@@ -97,7 +97,7 @@ afterEach(() => {
 })
 
 describe("prepareMaterials", () => {
-  it("keeps supported slide files unchanged", async () => {
+  it("keeps supported document materials unchanged", async () => {
     const pdf = new File(["pdf body"], "лекция.pdf", { type: "application/pdf" })
     const notes = new File(["notes"], "конспект.md", { type: "text/markdown" })
 

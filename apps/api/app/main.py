@@ -39,7 +39,7 @@ from app.events import (
     SessionEndedEvent,
     SessionPausedEvent,
     SessionResetEvent,
-    SessionResumeEvent,
+    SessionRestoreEvent,
     SessionStartedEvent,
     SessionStartEvent,
     SessionStopEvent,
@@ -169,10 +169,10 @@ def create_app(
         return session
 
     def require_material(session: Session, file_id: str) -> MaterialFile:
-        for file in session.materials.files:
-            if file.file_id == file_id:
-                return file
-        raise HTTPException(status_code=404, detail="Файл не найден.")
+        file = session.materials.get(file_id)
+        if file is None:
+            raise HTTPException(status_code=404, detail="Файл не найден.")
+        return file
 
     @app.post("/api/materials", response_model=MaterialsResponseModel)
     @app.post(
@@ -472,7 +472,7 @@ def create_app(
                         )
                         continue
                     await start_new_session(event.context)
-                elif isinstance(event, SessionResumeEvent):
+                elif isinstance(event, SessionRestoreEvent):
                     if session_id is not None and session_id != event.session_id:
                         await sink.send(
                             _error(
@@ -489,10 +489,8 @@ def create_app(
                     if session_manager.is_over_duration_limit(session):
                         await end_session_for_limit(session)
                         continue
-                    await stop_answer()
                     await stop_pipeline()
                     session_manager.touch(session.session_id)
-                    session.recording = True
                     session_id = session.session_id
                     await sink.send(
                         SessionStartedEvent(
@@ -509,7 +507,6 @@ def create_app(
                     if session_id is None:
                         await sink.send(_not_started_error())
                         continue
-                    await stop_answer()
                     await stop_pipeline()
                     session_manager.touch(session_id)
                     session = session_manager.get(session_id)
@@ -517,7 +514,6 @@ def create_app(
                         session_id = None
                         await sink.send(_not_started_error())
                         continue
-                    session.recording = False
                     await sink.send(
                         SessionPausedEvent(
                             type="session.paused",
@@ -526,12 +522,12 @@ def create_app(
                     )
                 elif isinstance(event, SessionContextEvent):
                     if session_id is None:
-                        await sink.send(_not_started_error())
+                        await sink.send(_session_not_found_error())
                         continue
                     session = session_manager.update_context(session_id, event.context or None)
                     if session is None:
                         session_id = None
-                        await sink.send(_not_started_error())
+                        await sink.send(_session_not_found_error())
                         continue
                 elif isinstance(event, SessionResetEvent):
                     if session_id is None:
@@ -584,28 +580,27 @@ def create_app(
                         continue
 
                     lecture_context = session.context or ""
-                    slides_excerpt = session.materials.prompt_excerpt()
-                    if slides_excerpt:
+                    materials_excerpt = session.materials.prompt_excerpt()
+                    if materials_excerpt:
                         lecture_context = (
-                            f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{slides_excerpt}"
+                            f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{materials_excerpt}"
                         ).strip()
                     transcript_excerpt = session.transcript.excerpt_last_minutes()
                     images = tuple(
                         LLMImage(data=file.data, mime=file.mime)
-                        for file in session.materials.files
-                        if file.kind == "photo"
+                        for file in session.materials.photos
                     )
                     answer_id = uuid4().hex
                     logger.info(
                         "answer request session=%s answer=%s provider=%s model=%s "
-                        "question_chars=%d excerpt_chars=%d slide_chars=%d photos=%d",
+                        "question_chars=%d excerpt_chars=%d material_chars=%d photos=%d",
                         session_id,
                         answer_id,
                         resolved_llm.provider_name,
                         resolved_llm.model,
                         len(question),
                         len(transcript_excerpt),
-                        len(slides_excerpt),
+                        len(materials_excerpt),
                         len(images),
                     )
                     answer_task = asyncio.create_task(
@@ -622,10 +617,6 @@ def create_app(
         finally:
             await stop_answer()
             cancel_pipeline()
-            if session_id is not None:
-                session = session_manager.get(session_id)
-                if session is not None:
-                    session.recording = False
 
     return app
 

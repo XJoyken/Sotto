@@ -288,7 +288,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByText("подключается…")).toBeInTheDocument()
     expect(client.sentEvents).toEqual([
       { type: "session.start" },
-      { type: "session.resume", sessionId: "session-example-1" },
+      { type: "session.restore", sessionId: "session-example-1" },
     ])
 
     act(() =>
@@ -368,7 +368,7 @@ describe("session UI with a fake SessionClient", () => {
     })
   })
 
-  it("sends the context changed while disconnected before resuming the session", async () => {
+  it("restores the session before sending the context edited while disconnected", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -384,8 +384,54 @@ describe("session UI with a fake SessionClient", () => {
     act(() => client.setStatus("open"))
 
     expect(client.sentEvents.slice(sentBeforeEdit)).toEqual([
+      { type: "session.restore", sessionId: "session-example-1" },
+    ])
+
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-example-1",
+          context: "Тема до обрыва",
+          restored: true,
+        }),
+      ),
+    )
+
+    expect(client.sentEvents.slice(sentBeforeEdit)).toEqual([
+      { type: "session.restore", sessionId: "session-example-1" },
       { type: "session.context", context: "Тема после обрыва" },
-      { type: "session.resume", sessionId: "session-example-1" },
+    ])
+    expect(screen.getByLabelText("Контекст лекции")).toHaveValue(
+      "Тема после обрыва",
+    )
+  })
+
+  it("restores the stored session before sending any context on reload", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-saved")
+    mockApiFetch()
+    const { client } = await renderSessionApp({ attach: false })
+
+    act(() => client.setStatus("open"))
+
+    expect(client.sentEvents).toEqual([
+      { type: "session.restore", sessionId: "session-saved" },
+    ])
+
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-saved",
+          context: "Тема из прошлой лекции",
+          restored: true,
+        }),
+      ),
+    )
+
+    expect(screen.getByLabelText("Контекст лекции")).toHaveValue(
+      "Тема из прошлой лекции",
+    )
+    expect(client.sentEvents).toEqual([
+      { type: "session.restore", sessionId: "session-saved" },
     ])
   })
 
@@ -431,7 +477,7 @@ describe("session UI with a fake SessionClient", () => {
     act(() => client.setStatus("open"))
 
     expect(client.sentEvents).toEqual([
-      { type: "session.resume", sessionId: "session-saved" },
+      { type: "session.restore", sessionId: "session-saved" },
     ])
     expect(capture.startCalls).toBe(0)
 
@@ -497,7 +543,7 @@ describe("session UI with a fake SessionClient", () => {
     )
   })
 
-  it("does not resend an unchanged context before resuming recording", async () => {
+  it("does not resend an unchanged context before recording continues", async () => {
     const { client } = await renderSessionApp()
 
     fireEvent.change(screen.getByLabelText("Контекст лекции"), {
@@ -508,7 +554,7 @@ describe("session UI with a fake SessionClient", () => {
     await clickStart()
 
     expect(client.sentEvents.slice(sentBeforeStart)).toEqual([
-      { type: "session.resume", sessionId: "session-example-1" },
+      { type: "session.restore", sessionId: "session-example-1" },
     ])
   })
 
@@ -527,7 +573,7 @@ describe("session UI with a fake SessionClient", () => {
     )
 
     expect(client.sentEvents).toEqual([
-      { type: "session.resume", sessionId: "session-expired" },
+      { type: "session.restore", sessionId: "session-expired" },
       { type: "session.start" },
     ])
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
@@ -546,8 +592,8 @@ describe("session UI with a fake SessionClient", () => {
     act(() =>
       client.emit({
         type: "error",
-        code: "invalid_event",
-        message: "Сначала начните сессию.",
+        code: "session_not_found",
+        message: "Сессия не найдена или истекла. Начните новую.",
         recoverable: true,
       }),
     )
@@ -561,7 +607,27 @@ describe("session UI with a fake SessionClient", () => {
     expect(window.localStorage.getItem("sotto:session-id")).toBe("session-new")
   })
 
-  it("pauses recording, keeps the workspace data, and resumes the same session", async () => {
+  it("treats a lost-session error by code, not by message text", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const sentBeforeError = client.sentEvents.length
+    act(() =>
+      client.emit({
+        type: "error",
+        code: "invalid_event",
+        message: "Сначала начните сессию.",
+        recoverable: true,
+      }),
+    )
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Сначала начните сессию.")
+    expect(client.sentEvents.slice(sentBeforeError)).toEqual([])
+    expect(screen.getByText("активна")).toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-example-1")
+  })
+
+  it("pauses recording, keeps the lecture data, and restores the same session", async () => {
     const { client, capture } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -596,7 +662,7 @@ describe("session UI with a fake SessionClient", () => {
 
     expect(capture.startCalls).toBe(2)
     expect(client.sentEvents.at(-1)).toEqual({
-      type: "session.resume",
+      type: "session.restore",
       sessionId: "session-example-1",
     })
 
@@ -1053,6 +1119,88 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByRole("button", { name: "Спросить" })).toBeDisabled()
   })
 
+  it("unblocks the question card when recording pauses during preparation and streaming", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.change(screen.getByLabelText("Задать свой вопрос"), {
+      target: { value: "Что такое ML?" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+
+    act(() =>
+      client.emit({ type: "session.paused", sessionId: "session-example-1" }),
+    )
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
+
+    await clickStart()
+    act(() =>
+      client.emit(
+        sessionStarted({ sessionId: "session-example-1", restored: true }),
+      ),
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-paused",
+        question: "Что такое ML?",
+      }),
+    )
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+
+    act(() =>
+      client.emit({ type: "session.paused", sessionId: "session-example-1" }),
+    )
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+  })
+
+  it("unblocks the question card when a restored session starts during preparation and streaming", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.change(screen.getByLabelText("Задать свой вопрос"), {
+      target: { value: "Что такое ML?" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+
+    act(() =>
+      client.emit(
+        sessionStarted({ sessionId: "session-example-1", restored: true }),
+      ),
+    )
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+    expect(screen.queryByText("Готовлю ответ…")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-restored",
+        question: "Что такое ML?",
+      }),
+    )
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeDisabled()
+
+    act(() =>
+      client.emit(
+        sessionStarted({ sessionId: "session-example-1", restored: true }),
+      ),
+    )
+
+    expect(screen.getByLabelText("Задать свой вопрос")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Спросить" })).toBeEnabled()
+  })
+
   it("copies and closes the answer card", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {
@@ -1235,7 +1383,7 @@ describe("session UI with a fake SessionClient", () => {
 
     act(() => client.setStatus("open"))
     expect(client.sentEvents.at(-1)).toEqual({
-      type: "session.resume",
+      type: "session.restore",
       sessionId: "session-example-1",
     })
 

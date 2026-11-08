@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 
 import { Badge } from "@/components/ui/badge"
+import { responseError } from "@/lib/http"
 import {
   formatMaterialSize,
   isPdfMaterial,
@@ -12,15 +13,6 @@ type MaterialCardProps = {
   file: MaterialFile
   sessionId: string
   onRemove: (fileId: string) => void
-}
-
-async function responseError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: string }
-    return body.detail ?? `Ошибка открытия (${response.status})`
-  } catch {
-    return `Ошибка открытия (${response.status})`
-  }
 }
 
 export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
@@ -79,7 +71,7 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
         headers: { "X-Session-Id": sessionId },
       })
       if (!response.ok) {
-        throw new Error(await responseError(response))
+        throw new Error(await responseError(response, "Ошибка открытия"))
       }
       const blob = await response.blob()
       const objectUrl = URL.createObjectURL(blob)

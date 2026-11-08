@@ -41,8 +41,8 @@ class SessionStartEvent(ContractModel):
     context: str | None = Field(default=None, max_length=MAX_CONTEXT_CHARS)
 
 
-class SessionResumeEvent(ContractModel):
-    type: Literal["session.resume"]
+class SessionRestoreEvent(ContractModel):
+    type: Literal["session.restore"]
     session_id: str = Field(min_length=1)
 
 
@@ -129,7 +129,7 @@ class SessionEndedEvent(ContractModel):
 
 type ClientEvent = Annotated[
     SessionStartEvent
-    | SessionResumeEvent
+    | SessionRestoreEvent
     | SessionResetEvent
     | AnswerRequestEvent
     | SessionStopEvent

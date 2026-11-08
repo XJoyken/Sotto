@@ -21,7 +21,7 @@ MAX_TOTAL_CHARS = 200_000
 
 logger = logging.getLogger(__name__)
 
-SLIDE_MIME_TYPES = {
+MATERIAL_MIME_TYPES = {
     ".pdf": "application/pdf",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -37,7 +37,7 @@ PHOTO_MIME_TYPES = {
     ".gif": "image/gif",
 }
 
-MIME_TYPES = {**SLIDE_MIME_TYPES, **PHOTO_MIME_TYPES}
+MIME_TYPES = {**MATERIAL_MIME_TYPES, **PHOTO_MIME_TYPES}
 
 type MaterialKind = Literal["slides", "photo"]
 
@@ -83,6 +83,16 @@ class SessionMaterials:
     @property
     def files(self) -> tuple[MaterialFile, ...]:
         return tuple(self._files)
+
+    @property
+    def photos(self) -> tuple[MaterialFile, ...]:
+        return tuple(file for file in self._files if file.kind == "photo")
+
+    def get(self, file_id: str) -> MaterialFile | None:
+        for file in self._files:
+            if file.file_id == file_id:
+                return file
+        return None
 
     def add(self, filename: str, data: bytes) -> MaterialFile:
         name = Path(filename or "material").name
@@ -167,7 +177,7 @@ class SessionMaterials:
 
         excerpt = "\n\n".join(parts)
         if sum(len(file.text) for file in self._files) > self.max_total_chars:
-            excerpt += "\n(текст слайдов обрезан)"
+            excerpt += "\n(текст материалов обрезан)"
         return excerpt
 
     def _total_size(self) -> int:
