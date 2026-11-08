@@ -2130,6 +2130,105 @@ describe("session UI with a fake SessionClient", () => {
     }
   })
 
+  it("opens a fullscreen preview over a dimmed backdrop when a material card is tapped", async () => {
+    stubObjectUrls("blob:photo-preview")
+    await renderRestoredMaterials([
+      {
+        id: "preview-1",
+        name: "доска.png",
+        size: 2048,
+        kind: "photo",
+        mime: "image/png",
+        chars: 0,
+        has_preview: true,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-preview-1")
+    fireEvent.click(within(card).getByRole("button", { name: "Открыть доска.png" }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveClass("fixed", "inset-0", "bg-black/75")
+    expect(within(dialog).getByRole("img")).toHaveAttribute(
+      "src",
+      "blob:photo-preview",
+    )
+    expect(within(dialog).getByText("доска.png")).toBeVisible()
+    expect(dialog).toHaveAccessibleName("доска.png")
+  })
+
+  it("closes the preview with the cross and returns focus to the material card", async () => {
+    stubObjectUrls("blob:photo-preview")
+    await renderRestoredMaterials([
+      {
+        id: "close-cross",
+        name: "доска.png",
+        size: 2048,
+        kind: "photo",
+        mime: "image/png",
+        chars: 0,
+        has_preview: true,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-close-cross")
+    const trigger = within(card).getByRole("button", {
+      name: "Открыть доска.png",
+    })
+    fireEvent.click(trigger)
+
+    const dialog = await screen.findByRole("dialog")
+    const close = within(dialog).getByRole("button", { name: "Закрыть просмотр" })
+    expect(close).toHaveTextContent("×")
+    expect(close).toHaveClass("absolute", "right-4", "top-4")
+    expect(close).toHaveFocus()
+
+    fireEvent.click(close)
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+
+  it("closes the preview with Escape or a backdrop tap but not a content tap", async () => {
+    stubObjectUrls("blob:photo-preview")
+    await renderRestoredMaterials([
+      {
+        id: "dismiss",
+        name: "доска.png",
+        size: 2048,
+        kind: "photo",
+        mime: "image/png",
+        chars: 0,
+        has_preview: true,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-dismiss")
+    const trigger = within(card).getByRole("button", {
+      name: "Открыть доска.png",
+    })
+
+    fireEvent.click(trigger)
+    await screen.findByRole("dialog")
+    fireEvent.keyDown(document, { key: "Escape" })
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+
+    fireEvent.click(trigger)
+    const backdrop = await screen.findByRole("dialog")
+    fireEvent.click(backdrop)
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+
+    fireEvent.click(trigger)
+    const dialog = await screen.findByRole("dialog")
+    fireEvent.click(within(dialog).getByRole("img"))
+
+    expect(dialog).toBeInTheDocument()
+  })
+
   it("truncates a long material name under the preview with a soft fade", async () => {
     const longName = "Очень длинное имя файла с продолжением и подробностями.pdf"
     await renderRestoredMaterials([
@@ -2323,7 +2422,7 @@ describe("session UI with a fake SessionClient", () => {
     )
   })
 
-  it("shows a PDF first-page preview and opens the full PDF from the session", async () => {
+  it("opens a PDF in a new tab only from an explicit preview button", async () => {
     stubObjectUrls("blob:pdf-material")
     const open = vi.spyOn(window, "open").mockReturnValue(null)
     const { fetchMock } = await renderRestoredMaterials([
@@ -2344,8 +2443,24 @@ describe("session UI with a fake SessionClient", () => {
       "blob:pdf-material",
     )
     expect(within(card).getByTestId("material-badge-pdf-1")).toHaveTextContent("PDF")
+    expect(
+      within(card).queryByRole("button", { name: "Открыть PDF" }),
+    ).not.toBeInTheDocument()
 
-    fireEvent.click(within(card).getByRole("button", { name: "Открыть PDF" }))
+    fireEvent.click(within(card).getByRole("button", { name: "Открыть лекция.pdf" }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText("лекция.pdf")).toBeVisible()
+    expect(open).not.toHaveBeenCalled()
+    expect(
+      fetchMock.mock.calls.some(
+        ([input]) => String(input) === "/api/materials/pdf-1/content",
+      ),
+    ).toBe(false)
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Открыть в новой вкладке" }),
+    )
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
@@ -2367,7 +2482,7 @@ describe("session UI with a fake SessionClient", () => {
   it.each([
     ["notes.txt", "TXT"],
     ["outline.md", "MD"],
-  ])("shows %s as a card without an image", async (name, badge) => {
+  ])("opens %s in the preview as a card without an image", async (name, badge) => {
     const { fetchMock } = await renderRestoredMaterials([
       {
         id: `file-${badge}`,
@@ -2389,6 +2504,16 @@ describe("session UI with a fake SessionClient", () => {
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).endsWith("/preview")),
     ).toBe(false)
+
+    fireEvent.click(within(card).getByRole("button", { name: `Открыть ${name}` }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText(name)).toBeVisible()
+    expect(within(dialog).getByText("Превью нет")).toBeInTheDocument()
+    expect(within(dialog).queryByRole("img")).not.toBeInTheDocument()
+    expect(
+      within(dialog).queryByRole("button", { name: "Открыть в новой вкладке" }),
+    ).not.toBeInTheDocument()
   })
 
   it("keeps a document card without an image when no preview was generated", async () => {
@@ -2409,6 +2534,44 @@ describe("session UI with a fake SessionClient", () => {
     expect(within(card).queryByRole("img")).not.toBeInTheDocument()
     expect(within(card).getByText("Превью нет")).toBeInTheDocument()
     expect(within(card).queryByRole("button", { name: "Открыть PDF" })).not.toBeInTheDocument()
+  })
+
+  it("removes a material from the preview without hovering", async () => {
+    const { fetchMock } = await renderRestoredMaterials([
+      {
+        id: "remove-preview",
+        name: "конспект.txt",
+        size: 512,
+        kind: "slides",
+        mime: "text/plain",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-remove-preview")
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Открыть конспект.txt" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Удалить конспект.txt" }),
+    )
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/materials/remove-preview",
+        expect.objectContaining({
+          method: "DELETE",
+          headers: { "X-Session-Id": "session-saved" },
+        }),
+      ),
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    )
+    expect(screen.queryByTestId("material-remove-preview")).not.toBeInTheDocument()
   })
 
   it("limits the context to 4000 characters and shows a counter", async () => {

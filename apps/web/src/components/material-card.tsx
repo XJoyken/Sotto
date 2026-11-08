@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react"
 
+import { MaterialPreview } from "@/components/material-preview"
 import { Badge } from "@/components/ui/badge"
-import { responseError } from "@/lib/http"
 import {
   formatMaterialSize,
-  isPdfMaterial,
   materialTypeLabel,
   type MaterialFile,
 } from "@/lib/materials"
@@ -51,9 +50,9 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
   const hasPreview = file.has_preview === true
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
-  const [opening, setOpening] = useState(false)
-  const [openError, setOpenError] = useState<string | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const [marquee, setMarquee] = useState<MarqueeState>(idleMarquee)
+  const openButtonRef = useRef<HTMLButtonElement | null>(null)
   const nameRef = useRef<HTMLDivElement | null>(null)
   const marqueeDelayRef = useRef<number | null>(null)
 
@@ -138,115 +137,94 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
     }
   }, [file.id, hasPreview, sessionId])
 
-  async function openPdf() {
-    if (opening) {
-      return
-    }
-    setOpening(true)
-    setOpenError(null)
-    try {
-      const response = await fetch(`/api/materials/${file.id}/content`, {
-        headers: { "X-Session-Id": sessionId },
-      })
-      if (!response.ok) {
-        throw new Error(await responseError(response, "Ошибка открытия"))
-      }
-      const blob = await response.blob()
-      const objectUrl = URL.createObjectURL(blob)
-      window.open(objectUrl, "_blank", "noopener,noreferrer")
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
-    } catch (error) {
-      setOpenError(
-        error instanceof Error ? error.message : "Не удалось открыть PDF.",
-      )
-    } finally {
-      setOpening(false)
-    }
-  }
-
   const placeholder =
     hasPreview && !previewFailed ? "Загружаем превью…" : "Превью нет"
 
   return (
     <li
       data-testid={`material-${file.id}`}
-      className="group w-40 shrink-0 snap-start overflow-hidden rounded-lg border bg-background"
+      className="group relative w-40 shrink-0 snap-start overflow-hidden rounded-lg border bg-background"
     >
-      <div className="relative aspect-[4/3] bg-muted/30">
-        {previewUrl !== null ? (
-          <img
-            src={previewUrl}
-            alt={`Превью ${file.name}`}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-            {placeholder}
-          </div>
-        )}
-        <Badge
-          variant="secondary"
-          data-testid={`material-badge-${file.id}`}
-          className="absolute left-2 top-2"
-        >
-          {materialTypeLabel(file.name)}
-        </Badge>
-        <button
-          type="button"
-          onClick={() => onRemove(file.id)}
-          aria-label={`Удалить ${file.name}`}
-          className="absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-base leading-none text-destructive/70 opacity-0 shadow-sm transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 group-hover:opacity-100"
-        >
-          <span aria-hidden="true">×</span>
-        </button>
-      </div>
-
-      <div className="space-y-1 px-2 py-2">
-        <div
-          ref={nameRef}
-          data-testid={`material-name-${file.id}`}
-          data-marquee={marquee.status}
-          onMouseEnter={handleNameEnter}
-          onMouseLeave={handleNameLeave}
-          className={`overflow-hidden whitespace-nowrap text-sm ${
-            marquee.status === "running" ? "" : "material-name-fade"
-          }`}
-        >
-          <span
-            className="inline-block will-change-transform transition-transform motion-reduce:transition-none"
-            style={{
-              transform:
-                marquee.offset === 0
-                  ? "translateX(0)"
-                  : `translateX(-${marquee.offset}px)`,
-              transitionDuration: `${marquee.duration}ms`,
-            }}
-          >
-            {file.name}
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
-            {formatMaterialSize(file.size)}
-          </span>
-          {isPdfMaterial(file) && (
-            <button
-              type="button"
-              onClick={() => void openPdf()}
-              disabled={opening}
-              className="shrink-0 text-[11px] font-medium underline underline-offset-2 disabled:opacity-50"
-            >
-              Открыть PDF
-            </button>
+      <button
+        ref={openButtonRef}
+        type="button"
+        onClick={() => setPreviewOpen(true)}
+        aria-label={`Открыть ${file.name}`}
+        className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <div className="relative aspect-[4/3] bg-muted/30">
+          {previewUrl !== null ? (
+            <img
+              src={previewUrl}
+              alt={`Превью ${file.name}`}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+              {placeholder}
+            </div>
           )}
+          <Badge
+            variant="secondary"
+            data-testid={`material-badge-${file.id}`}
+            className="absolute left-2 top-2"
+          >
+            {materialTypeLabel(file.name)}
+          </Badge>
         </div>
-      </div>
 
-      {openError !== null && (
-        <p role="alert" className="px-3 pb-2 text-sm text-destructive">
-          {openError}
-        </p>
+        <div className="space-y-1 px-2 py-2">
+          <div
+            ref={nameRef}
+            data-testid={`material-name-${file.id}`}
+            data-marquee={marquee.status}
+            onMouseEnter={handleNameEnter}
+            onMouseLeave={handleNameLeave}
+            className={`overflow-hidden whitespace-nowrap text-sm ${
+              marquee.status === "running" ? "" : "material-name-fade"
+            }`}
+          >
+            <span
+              className="inline-block will-change-transform transition-transform motion-reduce:transition-none"
+              style={{
+                transform:
+                  marquee.offset === 0
+                    ? "translateX(0)"
+                    : `translateX(-${marquee.offset}px)`,
+                transitionDuration: `${marquee.duration}ms`,
+              }}
+            >
+              {file.name}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              {formatMaterialSize(file.size)}
+            </span>
+          </div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onRemove(file.id)}
+        aria-label={`Удалить ${file.name}`}
+        className="absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-base leading-none text-destructive/70 opacity-0 shadow-sm transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 group-hover:opacity-100"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+
+      {previewOpen && (
+        <MaterialPreview
+          file={file}
+          sessionId={sessionId}
+          previewUrl={previewUrl}
+          previewFailed={previewFailed}
+          returnFocusRef={openButtonRef}
+          onClose={() => setPreviewOpen(false)}
+          onRemove={onRemove}
+        />
       )}
     </li>
   )
