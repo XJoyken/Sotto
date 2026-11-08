@@ -1,0 +1,21 @@
+{
+  "type": "answer.history",
+  "answers": [
+    {
+      "answerId": "answer-example-1",
+      "question": "Что такое предел функции?",
+      "status": "error",
+      "text": null,
+      "error": "Не удалось получить ответ. Попробуйте ещё раз.",
+      "createdAt": "2026-01-01T10:03:00+00:00"
+    },
+    {
+      "answerId": "answer-example-2",
+      "question": "Объясни производную.",
+      "status": "done",
+      "text": "НЕТ ДАННЫХ ЛЕКЦИИ: Производная показывает скорость изменения функции.",
+      "error": null,
+      "createdAt": "2026-01-01T10:05:00+00:00"
+    }
+  ]
+}

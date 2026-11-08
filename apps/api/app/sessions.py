@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
+from app.answers import AnswerHistory
 from app.materials import SessionMaterials
 from app.previews import LibreOfficePreviewConverter, PreviewConverter
 from app.transcript import SessionTranscript
@@ -35,6 +36,7 @@ class Session:
     last_activity_at: datetime
     transcript: SessionTranscript = field(default_factory=SessionTranscript)
     materials: SessionMaterials = field(default_factory=SessionMaterials)
+    answers: AnswerHistory = field(default_factory=AnswerHistory)
 
 
 @dataclass(frozen=True)
