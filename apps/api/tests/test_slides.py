@@ -14,7 +14,12 @@ from pptx import Presentation
 from reportlab.pdfgen import canvas
 from starlette.testclient import WebSocketTestSession
 
-from app.events import AnswerDoneEvent, SessionStartedEvent, server_event_adapter
+from app.events import (
+    AnswerDoneEvent,
+    SessionPausedEvent,
+    SessionStartedEvent,
+    server_event_adapter,
+)
 from app.llm import FakeLLM
 from app.main import create_app
 from app.slides import SessionSlides, SlideError
@@ -139,6 +144,10 @@ def test_upload_list_delete_and_missing_session() -> None:
         assert files[0]["name"] == "лекция.txt"
         assert files[0]["size"] > 0
 
+        listed = client.get("/api/slides", headers={"X-Session-Id": session.session_id})
+        assert listed.status_code == 200
+        assert listed.json()["files"] == files
+
         deleted = client.delete(
             f"/api/slides/{files[0]['id']}",
             headers={"X-Session-Id": session.session_id},
@@ -219,18 +228,42 @@ def test_upload_does_not_create_files_on_disk(
     assert after == before
 
 
-def test_slides_are_gone_after_session_end() -> None:
+def test_materials_survive_pause_and_reset_clears_them() -> None:
     llm = FakeLLM()
     with websocket_session(llm) as (client, socket, session_id):
+        upload = client.post(
+            "/api/slides",
+            headers={
+                "X-Session-Id": session_id,
+                "X-Filename": "notes.txt",
+            },
+            content="Материал лекции".encode(),
+        )
+        assert upload.status_code == 200
+
         socket.send_json({"type": "session.stop"})
-        while True:
-            event = server_event_adapter.validate_python(socket.receive_json())
-            if event.type == "session.ended":
-                break
+        paused = server_event_adapter.validate_python(socket.receive_json())
+        assert isinstance(paused, SessionPausedEvent)
 
-        response = client.delete("/api/slides/anything", headers={"X-Session-Id": session_id})
+        listed = client.get("/api/slides", headers={"X-Session-Id": session_id})
+        assert listed.status_code == 200
+        assert [file["name"] for file in listed.json()["files"]] == ["notes.txt"]
 
-    assert response.status_code == 404
+        socket.send_json({"type": "session.reset"})
+        ended = server_event_adapter.validate_python(socket.receive_json())
+        fresh = server_event_adapter.validate_python(socket.receive_json())
+        assert ended.type == "session.ended"
+        assert isinstance(fresh, SessionStartedEvent)
+
+        old_session = client.get("/api/slides", headers={"X-Session-Id": session_id})
+        assert old_session.status_code == 404
+
+        new_session = client.get(
+            "/api/slides",
+            headers={"X-Session-Id": fresh.session_id},
+        )
+        assert new_session.status_code == 200
+        assert new_session.json()["files"] == []
 
 
 def test_endpoint_rejects_oversized_body(monkeypatch: pytest.MonkeyPatch) -> None:

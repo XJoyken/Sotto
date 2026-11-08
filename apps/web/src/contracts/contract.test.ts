@@ -7,13 +7,20 @@ import { clientEventSchema, serverEventSchema } from "@/lib/contracts"
 
 const contractsDir = resolve(process.cwd(), "../../contracts")
 
-const expectedClientTypes = ["answer.request", "session.start", "session.stop"]
+const expectedClientTypes = [
+  "answer.request",
+  "session.reset",
+  "session.resume",
+  "session.start",
+  "session.stop",
+]
 const expectedServerTypes = [
   "answer.delta",
   "answer.done",
   "answer.started",
   "error",
   "session.ended",
+  "session.paused",
   "session.started",
   "transcript.final",
   "transcript.partial",
@@ -70,11 +77,29 @@ describe("shared WebSocket contract fixtures", () => {
       clientEventSchema.safeParse({ type: "session.start", unexpected: true }).success,
     ).toBe(false)
     expect(
+      clientEventSchema.safeParse({ type: "session.resume", sessionId: "" }).success,
+    ).toBe(false)
+    expect(clientEventSchema.safeParse({ type: "session.resume" }).success).toBe(false)
+    expect(
+      clientEventSchema.safeParse({ type: "session.reset", unexpected: true }).success,
+    ).toBe(false)
+    expect(
       serverEventSchema.safeParse({
         type: "session.started",
         sessionId: "example",
         startedAt: "not-a-date",
       }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({
+        type: "session.started",
+        sessionId: "example",
+        startedAt: "2026-01-01T10:00:00Z",
+        restored: false,
+      }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({ type: "session.paused", sessionId: "" }).success,
     ).toBe(false)
     expect(
       serverEventSchema.safeParse({

@@ -2,6 +2,7 @@
 
 import time
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,14 +11,20 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.config import Settings
 from app.events import (
+    AnswerDoneEvent,
+    AnswerStartedEvent,
     ErrorEvent,
     ServerEvent,
     SessionEndedEvent,
+    SessionPausedEvent,
     SessionStartedEvent,
+    TranscriptFinalEvent,
     server_event_adapter,
 )
+from app.llm import FakeLLM
 from app.main import create_app
 from app.sessions import SessionManager
+from app.transcript import TranscriptLine
 
 
 class FakeClock:
@@ -35,6 +42,15 @@ def receive_event(socket: WebSocketTestSession) -> ServerEvent:
     return server_event_adapter.validate_python(socket.receive_json())
 
 
+def receive_until_answer_done(socket: WebSocketTestSession) -> list[ServerEvent]:
+    events: list[ServerEvent] = []
+    while True:
+        event = receive_event(socket)
+        events.append(event)
+        if isinstance(event, AnswerDoneEvent):
+            return events
+
+
 def test_session_start_returns_unique_id_and_iso_started_at() -> None:
     clock = FakeClock()
     app = create_app(clock=clock, sweeper_interval_seconds=None)
@@ -42,49 +58,243 @@ def test_session_start_returns_unique_id_and_iso_started_at() -> None:
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
             socket.send_json({"type": "session.start", "context": "Тема занятия"})
-            started = receive_event(socket)
+            payload = socket.receive_json()
+            started = server_event_adapter.validate_python(payload)
             assert isinstance(started, SessionStartedEvent)
             assert started.started_at == clock.now()
+            assert started.context == "Тема занятия"
+            assert started.restored is False
+            assert payload["restored"] is False
+            assert payload["context"] == "Тема занятия"
             stored = app.state.session_manager.get(started.session_id)
             assert stored is not None
             assert stored.context == "Тема занятия"
         with client.websocket_connect("/ws") as second_socket:
             second_socket.send_json({"type": "session.start"})
-            second_started = receive_event(second_socket)
+            second_payload = second_socket.receive_json()
+            second_started = server_event_adapter.validate_python(second_payload)
 
     assert isinstance(second_started, SessionStartedEvent)
+    assert second_started.context is None
+    assert second_payload["context"] is None
+    assert second_payload["restored"] is False
     assert started.session_id
     assert started.session_id != second_started.session_id
 
 
-def test_session_stop_returns_duration_and_clears_session() -> None:
+def test_session_stop_pauses_recording_and_keeps_the_session() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    llm = FakeLLM()
+    app = create_app(
+        clock=clock,
+        sweeper_interval_seconds=None,
+        llm_provider=llm,
+    )
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.start"})
         started = receive_event(socket)
         assert isinstance(started, SessionStartedEvent)
+        stored = app.state.session_manager.get(started.session_id)
+        assert stored is not None
+        stored.transcript.add_final(
+            TranscriptLine(
+                segment_id="segment-1",
+                text="Фраза на паузе.",
+                start_ms=0,
+                end_ms=1_000,
+            )
+        )
 
         clock.advance(timedelta(milliseconds=1500))
         socket.send_json({"type": "session.stop"})
-        ended = receive_event(socket)
+        paused = receive_event(socket)
 
-        assert isinstance(ended, SessionEndedEvent)
-        assert ended.session_id == started.session_id
-        assert ended.duration_ms == 1500
-        assert app.state.session_manager.get(started.session_id) is None
+        assert isinstance(paused, SessionPausedEvent)
+        assert paused.session_id == started.session_id
+        assert stored.last_activity_at == clock.now()
 
-        socket.send_json({"type": "session.stop"})
+        socket.send_json({"type": "answer.request"})
+        answer_events = receive_until_answer_done(socket)
+        answer_started = answer_events[0]
+        assert isinstance(answer_started, AnswerStartedEvent)
+        assert answer_started.question == "Фраза на паузе."
+
+        socket.send_json({"type": "session.start"})
+        duplicate = receive_event(socket)
+        assert isinstance(duplicate, ErrorEvent)
+        assert duplicate.code == "invalid_event"
+
+    assert llm.calls[0].question == "Фраза на паузе."
+    assert "[0:00] Фраза на паузе." in llm.calls[0].transcript_excerpt
+
+
+def test_disconnect_keeps_the_session_and_resume_returns_its_transcript() -> None:
+    clock = FakeClock()
+    llm = FakeLLM()
+    app = create_app(
+        clock=clock,
+        sweeper_interval_seconds=None,
+        llm_provider=llm,
+    )
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json({"type": "session.start", "context": "Тема занятия"})
+            started = receive_event(socket)
+            assert isinstance(started, SessionStartedEvent)
+            stored = app.state.session_manager.get(started.session_id)
+            assert stored is not None
+            stored.transcript.add_final(
+                TranscriptLine(
+                    segment_id="segment-1",
+                    text="Последняя фраза лекции.",
+                    start_ms=1_000,
+                    end_ms=2_000,
+                )
+            )
+            upload = client.post(
+                "/api/slides",
+                headers={
+                    "X-Session-Id": started.session_id,
+                    "X-Filename": quote("конспект.txt"),
+                },
+                content="Материал лекции".encode(),
+            )
+            assert upload.status_code == 200
+
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json(
+                {"type": "session.resume", "sessionId": started.session_id}
+            )
+            resumed = receive_event(socket)
+
+            assert isinstance(resumed, SessionStartedEvent)
+            assert resumed.session_id == started.session_id
+            assert resumed.started_at == started.started_at
+            assert resumed.context == "Тема занятия"
+            assert resumed.restored is True
+
+            replayed = receive_event(socket)
+            assert isinstance(replayed, TranscriptFinalEvent)
+            assert replayed.segment_id == "segment-1"
+            assert replayed.text == "Последняя фраза лекции."
+
+            socket.send_json({"type": "answer.request"})
+            answer_events = receive_until_answer_done(socket)
+
+            listed = client.get(
+                "/api/slides",
+                headers={"X-Session-Id": started.session_id},
+            )
+            assert listed.status_code == 200
+            assert [file["name"] for file in listed.json()["files"]] == [
+                "конспект.txt"
+            ]
+
+    answer_started = answer_events[0]
+    assert isinstance(answer_started, AnswerStartedEvent)
+    assert answer_started.question == "Последняя фраза лекции."
+    assert isinstance(answer_events[-1], AnswerDoneEvent)
+    assert llm.calls[0].question == "Последняя фраза лекции."
+    assert "[0:01] Последняя фраза лекции." in llm.calls[0].transcript_excerpt
+    stored = app.state.session_manager.get(started.session_id)
+    assert stored is not None
+
+
+def test_resume_of_an_unknown_session_returns_a_recoverable_error() -> None:
+    app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "session.resume", "sessionId": "missing"})
         error = receive_event(socket)
+
         assert isinstance(error, ErrorEvent)
-        assert error.code == "invalid_event"
+        assert error.code == "session_not_found"
         assert error.recoverable is True
 
         socket.send_json({"type": "session.start"})
-        restarted = receive_event(socket)
-        assert isinstance(restarted, SessionStartedEvent)
-        assert restarted.session_id != started.session_id
+        started = receive_event(socket)
+        assert isinstance(started, SessionStartedEvent)
+        assert started.restored is False
+
+
+def test_resume_of_an_expired_by_duration_session_ends_it() -> None:
+    clock = FakeClock()
+    app = create_app(clock=clock, sweeper_interval_seconds=None)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json({"type": "session.start"})
+            started = receive_event(socket)
+            assert isinstance(started, SessionStartedEvent)
+
+        clock.advance(timedelta(hours=4))
+
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json(
+                {"type": "session.resume", "sessionId": started.session_id}
+            )
+
+            limit_error = receive_event(socket)
+            assert isinstance(limit_error, ErrorEvent)
+            assert limit_error.code == "session_limit"
+            assert limit_error.recoverable is False
+
+            ended = receive_event(socket)
+            assert isinstance(ended, SessionEndedEvent)
+            assert ended.session_id == started.session_id
+            assert ended.duration_ms == 4 * 60 * 60 * 1000
+
+    assert app.state.session_manager.get(started.session_id) is None
+
+
+def test_reset_ends_the_current_session_and_starts_a_new_one() -> None:
+    clock = FakeClock()
+    app = create_app(clock=clock, sweeper_interval_seconds=None)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "session.start", "context": "Старая тема"})
+        started = receive_event(socket)
+        assert isinstance(started, SessionStartedEvent)
+        stored = app.state.session_manager.get(started.session_id)
+        assert stored is not None
+        stored.transcript.add_final(
+            TranscriptLine(
+                segment_id="segment-old",
+                text="Старая фраза.",
+                start_ms=0,
+                end_ms=1_000,
+            )
+        )
+        upload = client.post(
+            "/api/slides",
+            headers={
+                "X-Session-Id": started.session_id,
+                "X-Filename": quote("старые.txt"),
+            },
+            content="Старый материал".encode(),
+        )
+        assert upload.status_code == 200
+
+        clock.advance(timedelta(minutes=30))
+        socket.send_json({"type": "session.reset"})
+
+        ended = receive_event(socket)
+        assert isinstance(ended, SessionEndedEvent)
+        assert ended.session_id == started.session_id
+
+        fresh = receive_event(socket)
+        assert isinstance(fresh, SessionStartedEvent)
+        assert fresh.session_id != started.session_id
+        assert fresh.restored is False
+        assert fresh.context is None
+
+    assert app.state.session_manager.get(started.session_id) is None
+    new_session = app.state.session_manager.get(fresh.session_id)
+    assert new_session is not None
+    assert new_session.transcript.final_lines == ()
+    assert new_session.slides.files == ()
 
 
 def test_invalid_json_unknown_type_and_oversized_context_keep_connection_open() -> None:
@@ -124,11 +334,16 @@ def test_client_events_before_start_return_error_without_closing_connection() ->
     app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
-        for event in ({"type": "session.stop"}, {"type": "answer.request", "question": "?"}):
+        for event in (
+            {"type": "session.stop"},
+            {"type": "session.reset"},
+            {"type": "session.resume", "sessionId": "missing"},
+            {"type": "answer.request", "question": "?"},
+        ):
             socket.send_json(event)
             error = receive_event(socket)
             assert isinstance(error, ErrorEvent)
-            assert error.code == "invalid_event"
+            assert error.code in {"invalid_event", "session_not_found"}
             assert error.recoverable is True
 
         socket.send_json({"type": "session.start"})
@@ -139,26 +354,6 @@ def test_client_events_before_start_return_error_without_closing_connection() ->
         duplicate = receive_event(socket)
         assert isinstance(duplicate, ErrorEvent)
         assert duplicate.code == "invalid_event"
-
-
-def test_disconnect_removes_session() -> None:
-    app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
-
-    with TestClient(app) as client:
-        with client.websocket_connect("/ws") as socket:
-            socket.send_json({"type": "session.start"})
-            started = receive_event(socket)
-            assert isinstance(started, SessionStartedEvent)
-            assert app.state.session_manager.get(started.session_id) is not None
-
-        deadline = time.monotonic() + 1.0
-        while (
-            app.state.session_manager.get(started.session_id) is not None
-            and time.monotonic() < deadline
-        ):
-            time.sleep(0.01)
-
-        assert app.state.session_manager.get(started.session_id) is None
 
 
 def test_session_limit_ends_session_after_four_hours() -> None:
@@ -189,12 +384,12 @@ def test_session_limit_ends_session_after_four_hours() -> None:
         assert isinstance(restarted, SessionStartedEvent)
 
 
-def test_sweeper_removes_sessions_idle_for_two_hours() -> None:
+def test_sweeper_removes_sessions_idle_for_one_hour() -> None:
     clock = FakeClock()
     manager = SessionManager(clock=clock)
     session = manager.start("Тема занятия")
 
-    clock.advance(timedelta(hours=2) - timedelta(milliseconds=1))
+    clock.advance(timedelta(hours=1) - timedelta(milliseconds=1))
     assert manager.sweep_idle() == []
     assert manager.get(session.session_id) is not None
 
@@ -208,13 +403,13 @@ def test_sweeper_keeps_session_active_with_recent_activity() -> None:
     manager = SessionManager(clock=clock)
     session = manager.start("Тема занятия")
 
-    clock.advance(timedelta(hours=1))
+    clock.advance(timedelta(minutes=59))
     manager.touch(session.session_id)
-    clock.advance(timedelta(hours=1))
+    clock.advance(timedelta(minutes=59))
     assert manager.sweep_idle() == []
     assert manager.get(session.session_id) is not None
 
-    clock.advance(timedelta(hours=1))
+    clock.advance(timedelta(minutes=1))
     assert manager.sweep_idle() == [session.session_id]
 
 
@@ -227,7 +422,7 @@ def test_background_sweeper_removes_idle_session_and_connection_stays_open() -> 
         started = receive_event(socket)
         assert isinstance(started, SessionStartedEvent)
 
-        clock.advance(timedelta(hours=2))
+        clock.advance(timedelta(hours=1))
         deadline = time.monotonic() + 2.0
         while (
             app.state.session_manager.get(started.session_id) is not None

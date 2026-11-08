@@ -252,10 +252,10 @@ laptop awake for the duration of the lecture.
 - If the tab becomes hidden or the phone is locked during a session, the app stops the microphone
   and explains what happened. The session stays open so the final transcript is not lost; press
   “Остановить” when you return and start a fresh session. There is no background recording.
-- A lost WebSocket shows “Соединение потеряно” and a “Начать заново” button. Reconnection is
-  deliberately manual; there is no silent reconnect or session recovery.
+- A lost WebSocket shows “Соединение потеряно” and a “Начать заново” button. The server keeps the
+  lecture session for an hour, so a workspace client can restore it by id.
 - A session is limited to 4 hours. The server sends `session_limit` and `session.ended` when the
-  limit is reached, even if only audio frames are arriving. Idle sessions are swept after 2 hours;
+  limit is reached, even if only audio frames are arriving. Idle sessions are swept after 1 hour;
   both limits are covered by tests with a controlled clock.
 
 ## Troubleshooting
@@ -344,24 +344,31 @@ below. Every JSON event has a `type` field; both sides validate events against t
   both schemas fails CI.
 
 Client events currently handled: `session.start` (optional `context`, at most 4000 characters),
-`session.stop`, and `answer.request` (optional `question`). Server events defined by the contract:
-`session.started`, `transcript.partial`, `transcript.final`, `answer.started`, `answer.delta`,
-`answer.done`, `error`, and `session.ended`.
+`session.stop`, `session.resume` (`sessionId`), `session.reset`, and `answer.request` (optional
+`question`). Server events defined by the contract: `session.started` (with `context` and
+`restored`), `session.paused`, `transcript.partial`, `transcript.final`, `answer.started`,
+`answer.delta`, `answer.done`, `error`, and `session.ended`.
 
 Session behavior:
 
 - `session.start` creates an in-memory session and returns `session.started` with a unique
-  `sessionId` and ISO 8601 `startedAt`.
-- `session.stop` returns `session.ended` with `durationMs` and removes the session. Starting again
-  on the same socket creates a fresh session.
+  `sessionId`, ISO 8601 `startedAt`, the lecture `context` and `restored: false`.
+- `session.stop` pauses recording: it finalizes the current phrase, stops the audio pipeline and
+  returns `session.paused`. The transcript, materials and connection stay alive.
+- `session.resume` attaches to an existing session by id, returns `session.started` with
+  `restored: true` and replays every final phrase as `transcript.final`. An unknown or idle-expired
+  session returns the recoverable `session_not_found` error.
+- `session.reset` ends the current session with `session.ended` and starts a fresh one with
+  `session.started`.
 - Invalid JSON, unknown event types, a context longer than 4000 characters, and lifecycle events
-  before `session.start` return an `error` (`invalid_event`) and keep the socket open.
-- Closing the socket removes its session.
+  before a session exists return an `error` (`invalid_event`) and keep the socket open.
+- Closing the socket pauses the session instead of removing it.
 - The maximum session duration is 4 hours: the server sends `session_limit`, then `session.ended`,
-  and clears the session. The clock and limits are injectable, so tests advance time instead of
-  waiting.
-- A background sweeper removes sessions idle for 2 hours. Tests use a controlled clock and a short
-  sweeper interval.
+  and clears the session, including when a client tries to resume an expired session. The clock
+  and limits are injectable, so tests advance time instead of waiting.
+- A background sweeper removes sessions idle for 1 hour. Audio frames, questions, material uploads
+  and deletes, pauses and resumes extend the idle deadline. Tests use a controlled clock and a
+  short sweeper interval.
 
 The browser talks to the same origin: Vite proxies `/ws` (with WebSocket support) to the API. The
 UI uses the typed `SessionClient` interface from `apps/web/src/lib/sessionClient.ts`; the real
@@ -395,11 +402,13 @@ same interface.
 ### Slide uploads
 
 - `POST /api/slides` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
+- `GET /api/slides` lists the current files with `X-Session-Id`, so a restored session can rebuild
+  its materials without re-uploading.
 - `DELETE /api/slides/{fileId}` removes a file.
 - Supported formats: PDF, PPTX, DOCX, TXT, MD; up to 50 MB per file, 5 files and 150 MB per session.
 - Text is parsed in memory, capped at 100k characters per file and 200k per session, and included
-  in the LLM prompt under “Слайды лекции”. Files never touch disk and disappear with the session,
-  so upload them again after stopping or reconnecting.
+  in the LLM prompt under “Слайды лекции”. Files never touch disk and live with the session: a pause
+  or disconnect keeps them, while reset or an hour of inactivity removes them.
 
 ## CI
 

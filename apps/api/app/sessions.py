@@ -6,6 +6,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from app.slides import SessionSlides
+from app.transcript import SessionTranscript
 
 
 class Clock(Protocol):
@@ -22,7 +23,7 @@ class SystemClock:
 @dataclass(frozen=True)
 class SessionLimits:
     max_duration: timedelta = timedelta(hours=4)
-    idle_timeout: timedelta = timedelta(hours=2)
+    idle_timeout: timedelta = timedelta(hours=1)
 
 
 @dataclass
@@ -31,6 +32,8 @@ class Session:
     context: str | None
     started_at: datetime
     last_activity_at: datetime
+    recording: bool = False
+    transcript: SessionTranscript = field(default_factory=SessionTranscript)
     slides: SessionSlides = field(default_factory=SessionSlides)
 
 
@@ -59,6 +62,7 @@ class SessionManager:
             context=context,
             started_at=now,
             last_activity_at=now,
+            recording=True,
         )
         self._sessions[session.session_id] = session
         return session
