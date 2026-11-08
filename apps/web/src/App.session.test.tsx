@@ -24,6 +24,7 @@ const originalToBlob = HTMLCanvasElement.prototype.toBlob
 const originalCreateElement = document.createElement.bind(document)
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   if (originalToBlob === undefined) {
@@ -2012,6 +2013,206 @@ describe("session UI with a fake SessionClient", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it("shows lecture materials in a horizontally scrolling strip of compact cards", async () => {
+    await renderRestoredMaterials([
+      {
+        id: "strip-1",
+        name: "первый.pdf",
+        size: 2048,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 10,
+        has_preview: false,
+      },
+      {
+        id: "strip-2",
+        name: "второй.png",
+        size: 2048,
+        kind: "photo",
+        mime: "image/png",
+        chars: 0,
+        has_preview: false,
+      },
+      {
+        id: "strip-3",
+        name: "третий.txt",
+        size: 512,
+        kind: "slides",
+        mime: "text/plain",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const strip = await screen.findByTestId("materials-strip")
+    expect(strip).toHaveClass("flex", "overflow-x-auto")
+    for (const id of ["strip-1", "strip-2", "strip-3"]) {
+      const card = screen.getByTestId(`material-${id}`)
+      expect(card).toHaveClass("w-40", "shrink-0")
+    }
+  })
+
+  it("truncates a long material name under the preview with a soft fade", async () => {
+    const longName = "Очень длинное имя файла с продолжением и подробностями.pdf"
+    await renderRestoredMaterials([
+      {
+        id: "long-name",
+        name: longName,
+        size: 2048,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-long-name")
+    const name = within(card).getByTestId("material-name-long-name")
+    expect(name).toHaveClass("overflow-hidden", "whitespace-nowrap", "material-name-fade")
+    expect(name).toHaveTextContent(longName)
+    expect(
+      within(card).getByTestId("material-badge-long-name"),
+    ).toHaveClass("absolute", "left-2", "top-2")
+  })
+
+  it("marquees a truncated name after a delay and returns it on mouse leave", async () => {
+    const longName = "Очень длинное имя файла с продолжением.pdf"
+    await renderRestoredMaterials([
+      {
+        id: "marquee",
+        name: longName,
+        size: 2048,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-marquee")
+    const name = within(card).getByTestId("material-name-marquee")
+    const text = within(name).getByText(longName)
+    Object.defineProperty(name, "scrollWidth", { configurable: true, value: 260 })
+    Object.defineProperty(name, "clientWidth", { configurable: true, value: 120 })
+    vi.useFakeTimers()
+
+    fireEvent.mouseEnter(name)
+
+    expect(name).toHaveAttribute("data-marquee", "pending")
+    act(() => vi.advanceTimersByTime(399))
+    expect(name).toHaveAttribute("data-marquee", "pending")
+    expect(text.style.transform).toBe("translateX(0px)")
+
+    act(() => vi.advanceTimersByTime(1))
+
+    expect(name).toHaveAttribute("data-marquee", "running")
+    expect(name).not.toHaveClass("material-name-fade")
+    expect(text.style.transform).toBe("translateX(-140px)")
+    expect(Number.parseInt(text.style.transitionDuration, 10)).toBeGreaterThan(0)
+
+    fireEvent.mouseLeave(name)
+
+    expect(name).toHaveAttribute("data-marquee", "idle")
+    expect(name).toHaveClass("material-name-fade")
+    expect(text.style.transform).toBe("translateX(0px)")
+    expect(Number.parseInt(text.style.transitionDuration, 10)).toBeLessThan(500)
+  })
+
+  it("does not marquee a name that fits the card", async () => {
+    await renderRestoredMaterials([
+      {
+        id: "short-name",
+        name: "кратко.pdf",
+        size: 2048,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-short-name")
+    const name = within(card).getByTestId("material-name-short-name")
+    const text = within(name).getByText("кратко.pdf")
+    Object.defineProperty(name, "scrollWidth", { configurable: true, value: 120 })
+    Object.defineProperty(name, "clientWidth", { configurable: true, value: 120 })
+    vi.useFakeTimers()
+
+    fireEvent.mouseEnter(name)
+    act(() => vi.advanceTimersByTime(1000))
+
+    expect(name).toHaveAttribute("data-marquee", "idle")
+    expect(text.style.transform).toBe("translateX(0px)")
+  })
+
+  it("keeps the full name still when the system prefers reduced motion", async () => {
+    const matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    vi.stubGlobal("matchMedia", matchMedia)
+    await renderRestoredMaterials([
+      {
+        id: "reduced-motion",
+        name: "Очень длинное имя файла с продолжением.pdf",
+        size: 2048,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-reduced-motion")
+    const name = within(card).getByTestId("material-name-reduced-motion")
+    const text = within(name).getByText("Очень длинное имя файла с продолжением.pdf")
+    Object.defineProperty(name, "scrollWidth", { configurable: true, value: 260 })
+    Object.defineProperty(name, "clientWidth", { configurable: true, value: 120 })
+    vi.useFakeTimers()
+
+    fireEvent.mouseEnter(name)
+    act(() => vi.advanceTimersByTime(1000))
+
+    expect(matchMedia).toHaveBeenCalledWith("(prefers-reduced-motion: reduce)")
+    expect(name).toHaveAttribute("data-marquee", "idle")
+    expect(text.style.transform).toBe("translateX(0px)")
+    expect(text).toHaveClass("motion-reduce:transition-none")
+  })
+
+  it("shows a soft red delete cross in the card corner on hover", async () => {
+    await renderRestoredMaterials([
+      {
+        id: "delete-cross",
+        name: "файл.pdf",
+        size: 2048,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-delete-cross")
+    const remove = within(card).getByRole("button", { name: "Удалить файл.pdf" })
+
+    expect(card).toHaveClass("group")
+    expect(remove).toHaveClass(
+      "absolute",
+      "right-1.5",
+      "top-1.5",
+      "text-destructive/70",
+      "opacity-0",
+      "group-hover:opacity-100",
+    )
+    expect(remove).toHaveTextContent("×")
+  })
+
   it("shows a restored photo thumbnail with the file type badge", async () => {
     const { createObjectURL } = stubObjectUrls("blob:photo-preview")
     const { fetchMock } = await renderRestoredMaterials([
@@ -2032,7 +2233,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(within(card).getByTestId("material-badge-photo-1")).toHaveTextContent("PNG")
     expect(within(card).getByTestId("material-badge-photo-1")).toHaveClass(
       "absolute",
-      "right-2",
+      "left-2",
       "top-2",
     )
     expect(createObjectURL).toHaveBeenCalledTimes(1)

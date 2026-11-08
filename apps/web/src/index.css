@@ -43,6 +43,15 @@
   padding-right: max(1rem, env(safe-area-inset-right));
 }
 
+.material-name-fade {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 1.5rem),
+    transparent
+  );
+  mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
+}
+
 @media (min-width: 640px) {
   .safe-page {
     padding-top: max(4rem, env(safe-area-inset-top));

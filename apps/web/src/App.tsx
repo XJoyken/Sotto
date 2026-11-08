@@ -1231,7 +1231,11 @@ export function App({
               )}
 
               {sessionId !== null && materialFiles.length > 0 && (
-                <ul className="grid gap-3 sm:grid-cols-2">
+                <ul
+                  data-testid="materials-strip"
+                  aria-label="Материалы лекции"
+                  className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2 pt-1"
+                >
                   {materialFiles.map((file) => (
                     <MaterialCard
                       key={file.id}
