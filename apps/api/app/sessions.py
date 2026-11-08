@@ -1,9 +1,11 @@
 """In-memory session state with an injectable clock and limits."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
+
+from app.slides import SessionSlides
 
 
 class Clock(Protocol):
@@ -29,6 +31,7 @@ class Session:
     context: str | None
     started_at: datetime
     last_activity_at: datetime
+    slides: SessionSlides = field(default_factory=SessionSlides)
 
 
 @dataclass(frozen=True)
