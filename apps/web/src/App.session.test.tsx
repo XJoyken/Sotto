@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { App } from "./App"
 import { GENERAL_ANSWER_MARKER } from "./lib/answerMarkers"
+import type { SessionStartedEvent } from "./lib/contracts"
 import { FakeAudioCapture } from "./test/fakeAudioCapture"
 import { FakeSessionClient } from "./test/fakeSessionClient"
 import { FakeWakeLock } from "./test/fakeWakeLock"
@@ -28,12 +29,12 @@ afterEach(() => {
   })
 })
 
-function setVisibility(state: "visible" | "hidden") {
+async function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     value: state,
   })
-  act(() => {
+  await act(async () => {
     document.dispatchEvent(new Event("visibilitychange"))
   })
 }
@@ -44,7 +45,60 @@ type RenderedSession = {
   wakeLock: FakeWakeLock
 }
 
-async function renderSessionApp(): Promise<RenderedSession> {
+type RenderOptions = {
+  attach?: boolean
+}
+
+type SlideFixture = {
+  id: string
+  name: string
+  size: number
+  chars: number
+}
+
+function sessionStarted(
+  overrides: Partial<Omit<SessionStartedEvent, "type">> = {},
+): SessionStartedEvent {
+  const base = loadServerFixture("session.started")
+  if (base.type !== "session.started") {
+    throw new Error("session.started fixture expected")
+  }
+  return { ...base, ...overrides }
+}
+
+function healthResponse() {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ status: "ok", version: "0.1.0" }),
+  }
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  }
+}
+
+function mockApiFetch({ slides = [] }: { slides?: SlideFixture[] } = {}) {
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url === "/api/health") {
+      return Promise.resolve(healthResponse())
+    }
+    if (url === "/api/slides" && (init?.method ?? "GET") === "GET") {
+      return Promise.resolve(jsonResponse({ files: slides }))
+    }
+    return Promise.resolve(jsonResponse({ files: [] }))
+  })
+  vi.stubGlobal("fetch", fetchMock)
+  return fetchMock
+}
+
+async function renderSessionApp(options: RenderOptions = {}): Promise<RenderedSession> {
+  const { attach = true } = options
   const client = new FakeSessionClient()
   const capture = new FakeAudioCapture()
   const wakeLock = new FakeWakeLock()
@@ -56,6 +110,11 @@ async function renderSessionApp(): Promise<RenderedSession> {
     />,
   )
   await screen.findByText("работает")
+  if (attach) {
+    act(() => client.setStatus("open"))
+    act(() => client.emit(sessionStarted({ context: null })))
+    await screen.findByText("готова")
+  }
   return { client, capture, wakeLock }
 }
 
@@ -65,87 +124,374 @@ async function clickStart(): Promise<void> {
   })
 }
 
-async function startActiveSession(client: FakeSessionClient): Promise<void> {
+async function startActiveSession(
+  client: FakeSessionClient,
+  sessionId = "session-example-1",
+): Promise<void> {
   await clickStart()
-  act(() => client.setStatus("open"))
-  act(() => client.emit(loadServerFixture("session.started")))
+  act(() => client.emit(sessionStarted({ sessionId, context: null, restored: true })))
   await screen.findByText("активна")
 }
 
 describe("session UI with a fake SessionClient", () => {
-  it("requests the microphone before connecting and starts with the lecture context", async () => {
-    const { client, capture } = await renderSessionApp()
-
-    fireEvent.change(screen.getByLabelText("Контекст лекции"), {
-      target: { value: "  Тема занятия  " },
-    })
-    capture.manualStart = true
-
-    fireEvent.click(screen.getByRole("button", { name: "Слушать лекцию" }))
-
-    expect(capture.startCalls).toBe(1)
-    expect(client.connectCalls).toBe(0)
-    expect(screen.getByText("запускается…")).toBeInTheDocument()
-    expect(screen.getByText("запрашивается…")).toBeInTheDocument()
-
-    await act(async () => capture.resolve())
+  it("connects and creates a workspace session on page open without the microphone", async () => {
+    const { client, capture } = await renderSessionApp({ attach: false })
 
     expect(client.connectCalls).toBe(1)
-    expect(screen.getByText("подключение…")).toBeInTheDocument()
+    expect(capture.startCalls).toBe(0)
 
     act(() => client.setStatus("open"))
 
-    expect(client.sentEvents).toEqual([
-      { type: "session.start", context: "Тема занятия" },
-    ])
-
-    act(() => client.emit(loadServerFixture("session.started")))
-
-    expect(screen.getByText("активна")).toBeInTheDocument()
+    expect(client.sentEvents).toEqual([{ type: "session.start" }])
     expect(screen.getByText("подключено")).toBeInTheDocument()
-    expect(screen.getByText("включён")).toBeInTheDocument()
-    expect(screen.getByText("идёт распознавание")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Остановить" })).toBeEnabled()
+
+    act(() => client.emit(sessionStarted({ context: null })))
+
+    expect(await screen.findByText("готова")).toBeInTheDocument()
+    expect(capture.startCalls).toBe(0)
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-example-1")
+    expect(screen.getByRole("button", { name: "Слушать лекцию" })).toBeEnabled()
   })
 
-  it("shows a clear Russian error and never connects when microphone permission is denied", async () => {
+  it("starts the microphone on demand without creating a second session", async () => {
+    const { client, capture } = await renderSessionApp()
+
+    await clickStart()
+
+    expect(capture.startCalls).toBe(1)
+    expect(screen.getByText("подключается…")).toBeInTheDocument()
+    expect(client.sentEvents).toEqual([
+      { type: "session.start" },
+      { type: "session.resume", sessionId: "session-example-1" },
+    ])
+
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-example-1",
+          context: null,
+          restored: true,
+        }),
+      ),
+    )
+
+    expect(await screen.findByText("активна")).toBeInTheDocument()
+    expect(screen.getByText("идёт распознавание")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Остановить" })).toBeEnabled()
+  })
+
+  it("shows a clear Russian error and keeps the workspace session when the microphone is denied", async () => {
     const { client, capture } = await renderSessionApp()
     capture.failWith = new Error("Permission denied")
 
     await clickStart()
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/микрофон/i)
-    expect(client.connectCalls).toBe(0)
-    expect(client.sentEvents).toEqual([])
-    expect(screen.getByText("не начата")).toBeInTheDocument()
+    expect(capture.startCalls).toBe(1)
+    expect(client.connectCalls).toBe(1)
+    expect(client.sentEvents).toEqual([{ type: "session.start" }])
+    expect(screen.getByText("готова")).toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-example-1")
   })
 
-  it("starts without context when the field is empty", async () => {
+  it("sends the typed context when a new session starts after the previous one ended", async () => {
     const { client } = await renderSessionApp()
 
-    await clickStart()
-    act(() => client.setStatus("open"))
+    act(() => client.emit(loadServerFixture("session.ended")))
+    fireEvent.change(screen.getByLabelText("Контекст лекции"), {
+      target: { value: "  Новая тема  " },
+    })
 
-    expect(client.sentEvents).toEqual([{ type: "session.start" }])
+    await clickStart()
+
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "session.start",
+      context: "Новая тема",
+    })
   })
 
   it("sends captured audio frames only while the session is active", async () => {
     const { client, capture } = await renderSessionApp()
-    await clickStart()
-    act(() => client.setStatus("open"))
 
     const beforeStart = new Uint8Array([1, 1]).buffer
     act(() => capture.emitFrame(beforeStart))
     expect(client.sentAudio).toEqual([])
 
-    act(() => client.emit(loadServerFixture("session.started")))
-    await screen.findByText("активна")
+    await startActiveSession(client)
 
     const activeFrame = new Uint8Array([2, 2]).buffer
     act(() => capture.emitFrame(activeFrame))
 
     expect(client.sentAudio).toEqual([activeFrame])
+  })
+
+  it("restores the saved session with transcript, materials, and a restored hint", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-saved")
+    const fetchMock = mockApiFetch({
+      slides: [{ id: "slide-1", name: "конспект.pdf", size: 2048, chars: 100 }],
+    })
+    const { client, capture } = await renderSessionApp({ attach: false })
+
+    act(() => client.setStatus("open"))
+
+    expect(client.sentEvents).toEqual([
+      { type: "session.resume", sessionId: "session-saved" },
+    ])
+    expect(capture.startCalls).toBe(0)
+
+    const startedAt = new Date(Date.now() - 37 * 60_000).toISOString()
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-saved",
+          startedAt,
+          restored: true,
+        }),
+      ),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-old",
+        text: "Фраза из прежней лекции",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(await screen.findByText("Фраза из прежней лекции")).toBeInTheDocument()
+    expect(await screen.findByText(/конспект\.pdf/)).toBeInTheDocument()
+    const hint = screen.getByTestId("restored-session-hint")
+    expect(hint).toHaveTextContent(/восстановлена/i)
+    expect(hint).toHaveTextContent(/начата/i)
+    expect(hint).toHaveTextContent(/37 мин/)
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/slides",
+      expect.objectContaining({
+        headers: { "X-Session-Id": "session-saved" },
+      }),
+    )
+    expect(client.sentEvents.some((event) => event.type === "session.start")).toBe(
+      false,
+    )
+  })
+
+  it("starts a fresh session silently when the saved session is gone", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-expired")
+    const { client } = await renderSessionApp({ attach: false })
+
+    act(() => client.setStatus("open"))
+    act(() =>
+      client.emit({
+        type: "error",
+        code: "session_not_found",
+        message: "Сессия не найдена или истекла. Начните новую.",
+        recoverable: true,
+      }),
+    )
+
+    expect(client.sentEvents).toEqual([
+      { type: "session.resume", sessionId: "session-expired" },
+      { type: "session.start" },
+    ])
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+
+    act(() => client.emit(sessionStarted({ sessionId: "session-new", context: null })))
+
+    expect(await screen.findByText("готова")).toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-new")
+  })
+
+  it("quietly starts a new session when the server reports the old one is gone", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
+    act(() =>
+      client.emit({
+        type: "error",
+        code: "invalid_event",
+        message: "Сначала начните сессию.",
+        recoverable: true,
+      }),
+    )
+
+    expect(client.sentEvents.at(-1)).toEqual({ type: "session.start" })
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+
+    act(() => client.emit(sessionStarted({ sessionId: "session-new", context: null })))
+
+    expect(await screen.findByText("готова")).toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-new")
+  })
+
+  it("pauses recording, keeps the workspace data, and resumes the same session", async () => {
+    const { client, capture } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Фраза до остановки",
+        startMs: 1_000,
+        endMs: 3_000,
+      }),
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
+
+    expect(capture.stopCalls).toBe(1)
+    expect(client.sentEvents.at(-1)).toEqual({ type: "session.stop" })
+    expect(screen.getByText("приостанавливается…")).toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "session.paused",
+        sessionId: "session-example-1",
+      }),
+    )
+
+    expect(screen.getByText("пауза записи")).toBeInTheDocument()
+    expect(screen.getByText("Фраза до остановки")).toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-example-1")
+
+    await clickStart()
+
+    expect(capture.startCalls).toBe(2)
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "session.resume",
+      sessionId: "session-example-1",
+    })
+
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-example-1",
+          restored: true,
+        }),
+      ),
+    )
+    expect(await screen.findByText("активна")).toBeInTheDocument()
+
+    act(() => {
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Фраза до остановки",
+        startMs: 1_000,
+        endMs: 3_000,
+      })
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-2",
+        text: "Фраза после продолжения",
+        startMs: 5_000,
+        endMs: 6_000,
+      })
+    })
+
+    expect(screen.getByText("Фраза до остановки")).toBeInTheDocument()
+    expect(screen.getByText("Фраза после продолжения")).toBeInTheDocument()
+    expect(screen.getAllByTestId(/transcript-entry-/)).toHaveLength(2)
+  })
+
+  it("asks for confirmation before resetting and starts a fresh workspace", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-old")
+    mockApiFetch({
+      slides: [{ id: "slide-old", name: "старые.pdf", size: 2048, chars: 100 }],
+    })
+    const { client, capture } = await renderSessionApp({ attach: false })
+
+    act(() => client.setStatus("open"))
+    act(() =>
+      client.emit(sessionStarted({ sessionId: "session-old", restored: true })),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-old",
+        text: "Старая стенограмма",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    expect(await screen.findByText("старые.pdf")).toBeInTheDocument()
+    await startActiveSession(client, "session-old")
+
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить сессию" }))
+
+    expect(screen.getByText("Удалить материалы и стенограмму?")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }))
+
+    expect(screen.queryByText("Удалить материалы и стенограмму?")).not.toBeInTheDocument()
+    expect(
+      client.sentEvents.some((event) => event.type === "session.reset"),
+    ).toBe(false)
+
+    const sentBeforeReset = client.sentEvents.length
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить сессию" }))
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить" }))
+
+    expect(client.sentEvents.slice(sentBeforeReset)).toEqual([{ type: "session.reset" }])
+    expect(capture.stopCalls).toBe(1)
+
+    act(() => {
+      client.emit({
+        type: "session.ended",
+        sessionId: "session-old",
+        durationMs: 60_000,
+      })
+      client.emit(
+        sessionStarted({
+          sessionId: "session-new",
+          context: null,
+          restored: false,
+        }),
+      )
+    })
+
+    expect(await screen.findByText("готова")).toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-new")
+    expect(screen.queryByText("Старая стенограмма")).not.toBeInTheDocument()
+    expect(screen.queryByText("старые.pdf")).not.toBeInTheDocument()
+    expect(
+      client.sentEvents
+        .slice(sentBeforeReset)
+        .some((event) => event.type === "session.start"),
+    ).toBe(false)
+  })
+
+  it("clears the workspace when the session ends at the duration limit", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Фраза перед лимитом",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    act(() => {
+      client.emit({
+        type: "error",
+        code: "session_limit",
+        message: "Максимальная длительность сессии: 4 часа.",
+        recoverable: false,
+      })
+      client.emit(loadServerFixture("session.ended"))
+    })
+
+    expect(screen.getByText("завершена")).toBeInTheDocument()
+    expect(screen.queryByText("Фраза перед лимитом")).not.toBeInTheDocument()
+    expect(window.localStorage.getItem("sotto:session-id")).toBeNull()
+    expect(screen.getByRole("button", { name: "Слушать лекцию" })).toBeEnabled()
   })
 
   it("renders transcript.partial with a timestamp and updates the entry by segmentId", async () => {
@@ -489,8 +835,8 @@ describe("session UI with a fake SessionClient", () => {
     await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThanOrEqual(1))
     const callsBefore = wakeLock.requestCalls
 
-    setVisibility("hidden")
-    setVisibility("visible")
+    await setVisibility("hidden")
+    await setVisibility("visible")
 
     await waitFor(() => expect(wakeLock.requestCalls).toBeGreaterThan(callsBefore))
   })
@@ -499,7 +845,7 @@ describe("session UI with a fake SessionClient", () => {
     const { client, capture } = await renderSessionApp()
     await startActiveSession(client)
 
-    setVisibility("hidden")
+    await setVisibility("hidden")
 
     expect(capture.stopCalls).toBe(1)
     expect(client.sentEvents.some((event) => event.type === "session.stop")).toBe(false)
@@ -508,28 +854,60 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByText("приостановлено")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent(/вкладка стала неактивной/i)
 
-    setVisibility("visible")
+    await setVisibility("visible")
     fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
-    act(() => client.emit(loadServerFixture("session.ended")))
-    expect(screen.getByText("завершена")).toBeInTheDocument()
+    act(() =>
+      client.emit({
+        type: "session.paused",
+        sessionId: "session-example-1",
+      }),
+    )
+    expect(screen.getByText("пауза записи")).toBeInTheDocument()
   })
 
-  it("shows a lost connection with a restart button and reconnects on demand", async () => {
+  it("keeps the session and its data when the connection drops and restores it on demand", async () => {
     const { client, capture } = await renderSessionApp()
     await startActiveSession(client)
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Фраза до обрыва",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
     expect(client.connectCalls).toBe(1)
 
     act(() => client.setStatus("closed"))
 
     expect(screen.getByRole("alert")).toHaveTextContent(/соединение потеряно/i)
-    fireEvent.click(screen.getByRole("button", { name: "Начать заново" }))
+    expect(screen.getByText("нет связи")).toBeInTheDocument()
+    expect(screen.getByText("Фраза до обрыва")).toBeInTheDocument()
+    expect(capture.stopCalls).toBe(1)
+    expect(window.localStorage.getItem("sotto:session-id")).toBe("session-example-1")
+
+    fireEvent.click(screen.getByRole("button", { name: "Подключиться снова" }))
 
     await waitFor(() => expect(client.connectCalls).toBe(2))
-    expect(capture.startCalls).toBe(2)
 
     act(() => client.setStatus("open"))
-    act(() => client.emit(loadServerFixture("session.started")))
-    expect(await screen.findByText("активна")).toBeInTheDocument()
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "session.resume",
+      sessionId: "session-example-1",
+    })
+
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-example-1",
+          restored: true,
+        }),
+      ),
+    )
+
+    expect(await screen.findByText("готова")).toBeInTheDocument()
+    expect(screen.getByText("Фраза до обрыва")).toBeInTheDocument()
     expect(screen.queryByText("Соединение потеряно.")).not.toBeInTheDocument()
   })
 
@@ -895,33 +1273,6 @@ describe("session UI with a fake SessionClient", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("больше 50 МБ")
   })
 
-  it("stops the session, releases the microphone, and shows the ended status", async () => {
-    const { client, capture } = await renderSessionApp()
-    await startActiveSession(client)
-    act(() =>
-      client.emit({
-        type: "transcript.final",
-        segmentId: "segment-1",
-        text: "Фраза до остановки",
-        startMs: 1_000,
-        endMs: 3_000,
-      }),
-    )
-    expect(screen.getByText("Фраза до остановки")).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
-
-    expect(capture.stopCalls).toBe(1)
-    expect(client.sentEvents.at(-1)).toEqual({ type: "session.stop" })
-    expect(screen.getByText("завершается…")).toBeInTheDocument()
-
-    act(() => client.emit(loadServerFixture("session.ended")))
-
-    expect(screen.getByText("завершена")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Слушать лекцию" })).toBeEnabled()
-    expect(screen.queryByText("Фраза до остановки")).not.toBeInTheDocument()
-  })
-
   it("limits the context to 4000 characters and shows a counter", async () => {
     await renderSessionApp()
 
@@ -937,23 +1288,25 @@ describe("session UI with a fake SessionClient", () => {
   it("shows connection and session status changes and reports a lost connection", async () => {
     const { client, capture } = await renderSessionApp()
 
-    expect(screen.getByText("не подключено")).toBeInTheDocument()
-    expect(screen.getByText("не начата")).toBeInTheDocument()
-
-    act(() => client.setStatus("connecting"))
-    expect(screen.getByText("подключение…")).toBeInTheDocument()
-
-    act(() => client.setStatus("open"))
     expect(screen.getByText("подключено")).toBeInTheDocument()
+    expect(screen.getByText("готова")).toBeInTheDocument()
 
     await clickStart()
-    act(() => client.emit(loadServerFixture("session.started")))
-    expect(screen.getByText("активна")).toBeInTheDocument()
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-example-1",
+          context: null,
+          restored: true,
+        }),
+      ),
+    )
+    expect(await screen.findByText("активна")).toBeInTheDocument()
 
     act(() => client.setStatus("closed"))
 
     expect(screen.getByText("закрыто")).toBeInTheDocument()
-    expect(screen.getByText("не начата")).toBeInTheDocument()
+    expect(screen.getByText("нет связи")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent(/соединение потеряно/i)
     expect(capture.stopCalls).toBe(1)
   })
