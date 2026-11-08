@@ -1,0 +1,25 @@
+# Production Caddy configuration for Sotto.
+# Install at /etc/caddy/Caddyfile. Caddy listens only on localhost and is
+# reached through a Cloudflare Tunnel; do not expose ports 80/443 publicly.
+:8080 {
+	encode gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	handle /ws* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	handle {
+		root * /opt/sotto/apps/web/dist
+		try_files {path} /index.html
+		file_server
+	}
+}

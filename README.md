@@ -61,6 +61,13 @@ are removed. The answer card sends a typed question (or asks about the latest fi
 shows the streamed response from the fake LLM by default; set `LLM_PROVIDER=gemini` to use the
 real Gemini adapter. Stopping either process stops both (`concurrently --kill-others`).
 
+## Production deployment
+
+The production runbook lives in [`deploy/README.md`](./deploy/README.md). It covers an Oracle
+Cloud Always Free VM, a Cloudflare Tunnel for `sotto.xjoyken.dev`, Cloudflare Access email OTP,
+systemd, Caddy, updates, rollback and the PC fallback. The production environment template is
+[`deploy/sotto.env.example`](./deploy/sotto.env.example).
+
 ## Root commands
 
 | Command | What it does |
@@ -300,6 +307,7 @@ in the walking-skeleton tickets.
 ├── contracts/
 │   ├── client/               One JSON fixture per client event
 │   └── server/               One JSON fixture per server event
+├── deploy/                   Oracle + Caddy + Cloudflare Tunnel artifacts
 ├── .github/workflows/ci.yml  Backend and frontend CI jobs
 ├── .env.example
 └── package.json              npm workspaces and root commands
