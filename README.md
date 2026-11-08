@@ -68,21 +68,31 @@ Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the A
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
-are removed. The question card sends a typed question (or asks about the latest final phrase), can
-answer detected spoken questions automatically, and streams the response from the fake LLM by
-default into an answer feed below the card; set `LLM_PROVIDER=gemini` to use the real Gemini
-adapter. The feed keeps every answer of the session newest first, collapses older answers to their
-question, and restores the stored history after a reload; reset clears it. Answers that need general
-knowledge instead of lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
+are removed. The question card sends a typed question, can answer detected spoken questions automatically,
+and streams the response from the fake LLM by default into the answer history below the card;
+set `LLM_PROVIDER=gemini` to use the real Gemini adapter. With an empty question field it sends
+the latest unanswered questions, at most three per press, one per line with the instruction to
+answer each separately and numbered; when none are unanswered it falls back to the last two
+transcript sentences. The counter “Вопросов без ответа: N” appears under the field while
+questions heard during answer preparation wait for the next press. The history keeps every
+answer of the session newest first, collapses older answers to their question, and restores the
+stored history after a reload; reset clears it. Answers that need general knowledge instead of
+lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
 scroll area. Lecture materials accept PDF, PPTX, DOCX, TXT and MD slides plus JPEG, PNG, WebP and GIF
 board photos: up to 50 MB per file, 10 files and 150 MB per session. Materials can be added before
 recording starts, while it runs or during a pause, by dragging files onto the highlighted zone or
 through the file picker. Photos are downscaled in the browser to 1920px on the long side and
-re-encoded as JPEG at quality 0.85; a GIF keeps its first frame. Each material card shows a type
-badge and a preview: the photo itself or the first page of a PDF, PPTX or DOCX rendered by
-LibreOffice at upload, and a full PDF can be opened from the card. Without LibreOffice uploads
-still succeed and the card simply shows no preview image. Stopping either process stops both
-(`concurrently --kill-others`).
+re-encoded as JPEG at quality 0.85; a GIF keeps its first frame. Materials appear as a
+horizontally scrolling strip of compact cards: each card shows the type badge in the top-left
+corner, the thumbnail preview (the photo itself or the first page of a PDF, PPTX or DOCX rendered
+by LibreOffice at upload) and the file name below it. A long name fades at the right edge and
+scrolls to the end on hover after a short delay; it returns to the start when the pointer leaves.
+A soft red delete cross appears in the top-right corner on hover or keyboard focus and ignores
+pointer events while hidden, so a touch opens the material viewer instead of deleting. Tapping a
+card opens the fullscreen material viewer with the enlarged preview, the full file name, a close
+cross, and delete for touch screens; PDFs open in a new tab only from the explicit button in the
+viewer. Without LibreOffice uploads still succeed and the card simply shows no preview image.
+Stopping either process stops both (`concurrently --kill-others`).
 
 ## Production deployment
 
@@ -403,8 +413,11 @@ same interface.
 
 ### Answer flow
 
-- `answer.request` with a non-empty `question` answers that question. Without a question, the
-  server falls back to the latest `transcript.final` phrase.
+- `answer.request` with a non-empty `question` answers that question. The client fills an empty
+  field with the latest unanswered questions (at most three per press, one per line prefixed by
+  the instruction to answer each separately and numbered) or, when none are unanswered, the last
+  two transcript sentences. The server falls back to the latest `transcript.final` phrase only
+  when the request carries no question at all.
 - If there is neither a question nor a final phrase, the server returns `no_question` and never
   calls the LLM.
 - The LLM request contains the question, the lecture context (up to 4000 characters) and the
@@ -419,14 +432,19 @@ same interface.
   instead of answer text. Interrupted answers and answers cancelled by reset are not stored.
   `answer.history` returns the stored list on restore; reset clears it, and idle expiry or a server
   restart drops it with the session.
-- An LLM error returns a recoverable `llm_failed` and becomes an error record: the feed keeps the
-  question and the error text instead of answer text. A lost socket records the in-flight answer as
-  an error until the next restore replaces the feed with the stored history.
-- The streaming answer appears at the top of the feed and announces deltas through `aria-live`.
-  Every finished answer shows its question, time and text, collapses to the question when a newer
-  answer arrives, expands on tap and supports copy. Copying strips the general answer marker.
-- Pausing recording finalizes the in-flight answer into the feed; restoring the session replaces the
-  feed with the stored history; reset clears it.
+- An LLM error returns a recoverable `llm_failed` and becomes an error record: the answer history
+  keeps the question and the error text instead of answer text. A lost socket records the
+  in-flight answer as an error until the next restore replaces the history with the stored
+  history.
+- While an answer is being prepared, question phrases from new final transcript lines accumulate
+  as unanswered questions and show the counter under the question field. An auto-answered question
+  is not added. The set clears on reset, a new session, or a lost connection.
+- The streaming answer appears at the top of the answer history and announces deltas through
+  `aria-live`. Every finished answer shows its question, time and text, collapses to the question
+  when a newer answer arrives, expands on tap and supports copy for completed answers; error
+  records show the error text without a copy control. Copying strips the general answer marker.
+- Pausing recording leaves an in-flight answer streaming at the top of the history. Restoring the
+  session replaces the stored records with the server history; reset clears the history.
 - The model never refuses for lack of context. Without lecture data it answers from general
   knowledge, starting the answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips the marker and shows an
   “Общий ответ” badge; copying uses the clean text.

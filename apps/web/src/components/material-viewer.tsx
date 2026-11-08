@@ -9,9 +9,13 @@ import {
 import { createPortal } from "react-dom"
 
 import { responseError } from "@/lib/http"
-import { isPdfMaterial, type MaterialFile } from "@/lib/materials"
+import {
+  isPdfMaterial,
+  materialPreviewPlaceholder,
+  type MaterialFile,
+} from "@/lib/materials"
 
-type MaterialPreviewProps = {
+type MaterialViewerProps = {
   file: MaterialFile
   sessionId: string
   previewUrl: string | null
@@ -21,7 +25,7 @@ type MaterialPreviewProps = {
   onRemove: (fileId: string) => void
 }
 
-export function MaterialPreview({
+export function MaterialViewer({
   file,
   sessionId,
   previewUrl,
@@ -29,15 +33,16 @@ export function MaterialPreview({
   returnFocusRef,
   onClose,
   onRemove,
-}: MaterialPreviewProps) {
+}: MaterialViewerProps) {
   const titleId = useId()
   const closeButtonRef = useRef<HTMLButtonElement | null>(null)
   const previouslyFocusedRef = useRef<HTMLElement | null>(null)
   const [opening, setOpening] = useState(false)
   const [openError, setOpenError] = useState<string | null>(null)
-  const hasPreview = file.has_preview === true
-  const placeholder =
-    hasPreview && !previewFailed ? "Загружаем превью…" : "Превью нет"
+  const placeholder = materialPreviewPlaceholder(
+    file.has_preview === true,
+    previewFailed,
+  )
 
   useEffect(() => {
     previouslyFocusedRef.current =
@@ -104,7 +109,7 @@ export function MaterialPreview({
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      data-testid={`material-preview-${file.id}`}
+      data-testid={`material-viewer-${file.id}`}
       onClick={handleBackdropClick}
       className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-black/75 p-4 backdrop-blur-sm sm:p-8"
     >

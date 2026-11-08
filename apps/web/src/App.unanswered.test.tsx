@@ -101,7 +101,7 @@ describe("unanswered questions", () => {
     emitTranscript(client, "segment-next-1", "Как работает нейронная сеть?")
     emitTranscript(client, "segment-next-2", "Что такое обучение с учителем?")
 
-    expect(screen.getByTestId("pending-questions-count")).toHaveTextContent(
+    expect(screen.getByTestId("unanswered-questions-count")).toHaveTextContent(
       "Вопросов без ответа: 2",
     )
     expect(answeredRequests(client)).toHaveLength(1)
@@ -115,14 +115,14 @@ describe("unanswered questions", () => {
     )
   })
 
-  it("does not count an auto-answered question as pending", async () => {
+  it("does not count an auto-answered question as unanswered", async () => {
     const { client } = await renderActiveSession()
 
     emitTranscript(client, "segment-auto", "Почему небо голубое?")
     expect(answeredRequests(client)).toEqual([
       { type: "answer.request", question: "Почему небо голубое?" },
     ])
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
 
     act(() =>
       client.emit({
@@ -139,10 +139,10 @@ describe("unanswered questions", () => {
       }),
     )
 
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
   })
 
-  it("sends the last three pending questions as separate lines and keeps the rest", async () => {
+  it("sends the latest three unanswered questions with the numbering instruction and keeps the rest", async () => {
     const { client } = await renderActiveSession()
 
     emitTranscript(client, "segment-auto", "Почему небо голубое?")
@@ -166,7 +166,7 @@ describe("unanswered questions", () => {
       }),
     )
 
-    expect(screen.getByTestId("pending-questions-count")).toHaveTextContent(
+    expect(screen.getByTestId("unanswered-questions-count")).toHaveTextContent(
       "Вопросов без ответа: 5",
     )
 
@@ -175,9 +175,10 @@ describe("unanswered questions", () => {
     expect(answeredRequests(client).at(-1)).toEqual({
       type: "answer.request",
       question:
+        "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
         "Третий неотвеченный вопрос?\nЧетвёртый неотвеченный вопрос?\nПятый неотвеченный вопрос?",
     })
-    expect(screen.getByTestId("pending-questions-count")).toHaveTextContent(
+    expect(screen.getByTestId("unanswered-questions-count")).toHaveTextContent(
       "Вопросов без ответа: 2",
     )
 
@@ -200,12 +201,14 @@ describe("unanswered questions", () => {
 
     expect(answeredRequests(client).at(-1)).toEqual({
       type: "answer.request",
-      question: "Первый неотвеченный вопрос?\nВторой неотвеченный вопрос?",
+      question:
+        "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
+        "Первый неотвеченный вопрос?\nВторой неотвеченный вопрос?",
     })
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
   })
 
-  it("does not duplicate a repeated pending question", async () => {
+  it("does not duplicate a repeated unanswered question", async () => {
     const { client } = await renderActiveSession()
 
     emitTranscript(client, "segment-auto", "Почему небо голубое?")
@@ -219,12 +222,12 @@ describe("unanswered questions", () => {
     emitTranscript(client, "segment-repeat-1", "Как работает нейронная сеть?")
     emitTranscript(client, "segment-repeat-2", "  как работает   нейронная сеть  ")
 
-    expect(screen.getByTestId("pending-questions-count")).toHaveTextContent(
+    expect(screen.getByTestId("unanswered-questions-count")).toHaveTextContent(
       "Вопросов без ответа: 1",
     )
   })
 
-  it("clears pending questions when the session is reset", async () => {
+  it("clears unanswered questions when the session is reset", async () => {
     const { client } = await renderActiveSession()
 
     emitTranscript(client, "segment-auto", "Почему небо голубое?")
@@ -235,16 +238,16 @@ describe("unanswered questions", () => {
         question: "Почему небо голубое?",
       }),
     )
-    emitTranscript(client, "segment-pending", "Как работает нейронная сеть?")
-    expect(screen.getByTestId("pending-questions-count")).toBeInTheDocument()
+    emitTranscript(client, "segment-unanswered", "Как работает нейронная сеть?")
+    expect(screen.getByTestId("unanswered-questions-count")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Сбросить сессию" }))
     fireEvent.click(screen.getByRole("button", { name: "Сбросить" }))
 
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
   })
 
-  it("clears pending questions when a new session starts", async () => {
+  it("clears unanswered questions when a new session starts", async () => {
     const { client } = await renderActiveSession()
 
     emitTranscript(client, "segment-auto", "Почему небо голубое?")
@@ -255,8 +258,8 @@ describe("unanswered questions", () => {
         question: "Почему небо голубое?",
       }),
     )
-    emitTranscript(client, "segment-pending", "Как работает нейронная сеть?")
-    expect(screen.getByTestId("pending-questions-count")).toBeInTheDocument()
+    emitTranscript(client, "segment-unanswered", "Как работает нейронная сеть?")
+    expect(screen.getByTestId("unanswered-questions-count")).toBeInTheDocument()
 
     act(() =>
       client.emit(
@@ -264,10 +267,10 @@ describe("unanswered questions", () => {
       ),
     )
 
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
   })
 
-  it("clears pending questions when the connection is lost", async () => {
+  it("clears unanswered questions when the connection is lost", async () => {
     const { client } = await renderActiveSession()
 
     emitTranscript(client, "segment-auto", "Почему небо голубое?")
@@ -278,12 +281,12 @@ describe("unanswered questions", () => {
         question: "Почему небо голубое?",
       }),
     )
-    emitTranscript(client, "segment-pending", "Как работает нейронная сеть?")
-    expect(screen.getByTestId("pending-questions-count")).toBeInTheDocument()
+    emitTranscript(client, "segment-unanswered", "Как работает нейронная сеть?")
+    expect(screen.getByTestId("unanswered-questions-count")).toBeInTheDocument()
 
     act(() => client.setStatus("closed"))
 
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
   })
 
   it("keeps replayed question phrases out of the unanswered set and counts live ones", async () => {
@@ -318,7 +321,7 @@ describe("unanswered questions", () => {
       }),
     )
 
-    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("unanswered-questions-count")).not.toBeInTheDocument()
     expect(answeredRequests(client)).toEqual([])
     expect(screen.getByText("Почему небо голубое?")).toBeInTheDocument()
 
@@ -333,7 +336,7 @@ describe("unanswered questions", () => {
       }),
     )
 
-    expect(screen.getByTestId("pending-questions-count")).toHaveTextContent(
+    expect(screen.getByTestId("unanswered-questions-count")).toHaveTextContent(
       "Вопросов без ответа: 1",
     )
   })

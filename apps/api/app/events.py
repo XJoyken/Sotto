@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic.alias_generators import to_camel
 
+from app.answers import AnswerRecord, AnswerStatus
+
 MAX_CONTEXT_CHARS = 4000
 
 type ErrorCode = Literal[
@@ -118,10 +120,21 @@ class AnswerDoneEvent(ContractModel):
 class AnswerRecordPayload(ContractModel):
     answer_id: str = Field(min_length=1)
     question: str
-    status: Literal["done", "error"]
+    status: AnswerStatus
     text: str | None
     error: str | None
     created_at: datetime
+
+    @classmethod
+    def from_record(cls, record: AnswerRecord) -> "AnswerRecordPayload":
+        return cls(
+            answer_id=record.answer_id,
+            question=record.question,
+            status=record.status,
+            text=record.text,
+            error=record.error,
+            created_at=record.created_at,
+        )
 
 
 class AnswerHistoryEvent(ContractModel):

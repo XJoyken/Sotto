@@ -2130,7 +2130,7 @@ describe("session UI with a fake SessionClient", () => {
     }
   })
 
-  it("opens a fullscreen preview over a dimmed backdrop when a material card is tapped", async () => {
+  it("opens the fullscreen material viewer over a dimmed backdrop when a material card is tapped", async () => {
     stubObjectUrls("blob:photo-preview")
     await renderRestoredMaterials([
       {
@@ -2157,7 +2157,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(dialog).toHaveAccessibleName("доска.png")
   })
 
-  it("closes the preview with the cross and returns focus to the material card", async () => {
+  it("closes the material viewer with the cross and returns focus to the material card", async () => {
     stubObjectUrls("blob:photo-preview")
     await renderRestoredMaterials([
       {
@@ -2189,7 +2189,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(trigger).toHaveFocus()
   })
 
-  it("closes the preview with Escape or a backdrop tap but not a content tap", async () => {
+  it("closes the material viewer with Escape or a backdrop tap but not a content tap", async () => {
     stubObjectUrls("blob:photo-preview")
     await renderRestoredMaterials([
       {
@@ -2380,11 +2380,15 @@ describe("session UI with a fake SessionClient", () => {
 
     expect(card).toHaveClass("group")
     expect(remove).toHaveClass(
+      "pointer-events-none",
       "absolute",
       "right-1.5",
       "top-1.5",
       "text-destructive/70",
       "opacity-0",
+      "focus-visible:pointer-events-auto",
+      "focus-visible:opacity-100",
+      "group-hover:pointer-events-auto",
       "group-hover:opacity-100",
     )
     expect(remove).toHaveTextContent("×")
@@ -2422,7 +2426,7 @@ describe("session UI with a fake SessionClient", () => {
     )
   })
 
-  it("opens a PDF in a new tab only from an explicit preview button", async () => {
+  it("opens a PDF in a new tab only from an explicit viewer button", async () => {
     stubObjectUrls("blob:pdf-material")
     const open = vi.spyOn(window, "open").mockReturnValue(null)
     const { fetchMock } = await renderRestoredMaterials([
@@ -2482,7 +2486,7 @@ describe("session UI with a fake SessionClient", () => {
   it.each([
     ["notes.txt", "TXT"],
     ["outline.md", "MD"],
-  ])("opens %s in the preview as a card without an image", async (name, badge) => {
+  ])("opens %s in the viewer as a card without an image", async (name, badge) => {
     const { fetchMock } = await renderRestoredMaterials([
       {
         id: `file-${badge}`,
@@ -2536,7 +2540,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(within(card).queryByRole("button", { name: "Открыть PDF" })).not.toBeInTheDocument()
   })
 
-  it("removes a material from the preview without hovering", async () => {
+  it("removes a material from the viewer without hovering", async () => {
     const { fetchMock } = await renderRestoredMaterials([
       {
         id: "remove-preview",
