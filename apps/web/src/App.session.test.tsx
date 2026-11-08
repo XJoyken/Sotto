@@ -35,6 +35,24 @@ afterEach(() => {
       value: originalToBlob,
     })
   }
+  if (originalCreateObjectURL === undefined) {
+    delete (URL as { createObjectURL?: unknown }).createObjectURL
+  } else {
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: originalCreateObjectURL,
+    })
+  }
+  if (originalRevokeObjectURL === undefined) {
+    delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL
+  } else {
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: originalRevokeObjectURL,
+    })
+  }
   window.localStorage.clear()
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -114,6 +132,7 @@ type MaterialFixture = {
   kind: "slides" | "photo"
   mime: string
   chars: number
+  has_preview?: boolean
 }
 
 function sessionStarted(
@@ -142,6 +161,14 @@ function jsonResponse(body: unknown, status = 200) {
   }
 }
 
+function blobResponse(type: string, body = "material bytes") {
+  return {
+    ok: true,
+    status: 200,
+    blob: async () => new Blob([body], { type }),
+  }
+}
+
 function mockApiFetch({ materials = [] }: { materials?: MaterialFixture[] } = {}) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -151,10 +178,35 @@ function mockApiFetch({ materials = [] }: { materials?: MaterialFixture[] } = {}
     if (url === "/api/materials" && (init?.method ?? "GET") === "GET") {
       return Promise.resolve(jsonResponse({ files: materials }))
     }
+    if (url.endsWith("/preview")) {
+      return Promise.resolve(blobResponse("image/png", "preview bytes"))
+    }
+    if (url.endsWith("/content")) {
+      return Promise.resolve(blobResponse("application/pdf", "content bytes"))
+    }
     return Promise.resolve(jsonResponse({ files: [] }))
   })
   vi.stubGlobal("fetch", fetchMock)
   return fetchMock
+}
+
+const originalCreateObjectURL = URL.createObjectURL
+const originalRevokeObjectURL = URL.revokeObjectURL
+
+function stubObjectUrls(url = "blob:material") {
+  const createObjectURL = vi.fn().mockReturnValue(url)
+  const revokeObjectURL = vi.fn()
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    writable: true,
+    value: createObjectURL,
+  })
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    writable: true,
+    value: revokeObjectURL,
+  })
+  return { createObjectURL, revokeObjectURL }
 }
 
 async function renderSessionApp(options: RenderOptions = {}): Promise<RenderedSession> {
@@ -182,6 +234,19 @@ async function clickStart(): Promise<void> {
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Слушать лекцию" }))
   })
+}
+
+async function renderRestoredMaterials(materials: MaterialFixture[]) {
+  window.localStorage.setItem("sotto:session-id", "session-saved")
+  const fetchMock = mockApiFetch({ materials })
+  const rendered = await renderSessionApp({ attach: false })
+  act(() => rendered.client.setStatus("open"))
+  act(() =>
+    rendered.client.emit(
+      sessionStarted({ sessionId: "session-saved", restored: true }),
+    ),
+  )
+  return { ...rendered, fetchMock }
 }
 
 async function startActiveSession(
@@ -1799,6 +1864,126 @@ describe("session UI with a fake SessionClient", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/150 МБ/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows a restored photo thumbnail with the file type badge", async () => {
+    const { createObjectURL } = stubObjectUrls("blob:photo-preview")
+    const { fetchMock } = await renderRestoredMaterials([
+      {
+        id: "photo-1",
+        name: "доска.png",
+        size: 2048,
+        kind: "photo",
+        mime: "image/png",
+        chars: 0,
+        has_preview: true,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-photo-1")
+    const image = await within(card).findByRole("img")
+    expect(image).toHaveAttribute("src", "blob:photo-preview")
+    expect(within(card).getByTestId("material-badge-photo-1")).toHaveTextContent("PNG")
+    expect(within(card).getByTestId("material-badge-photo-1")).toHaveClass(
+      "absolute",
+      "right-2",
+      "top-2",
+    )
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/materials/photo-1/preview",
+      expect.objectContaining({
+        headers: { "X-Session-Id": "session-saved" },
+      }),
+    )
+  })
+
+  it("shows a PDF first-page preview and opens the full PDF from the session", async () => {
+    stubObjectUrls("blob:pdf-material")
+    const open = vi.spyOn(window, "open").mockReturnValue(null)
+    const { fetchMock } = await renderRestoredMaterials([
+      {
+        id: "pdf-1",
+        name: "лекция.pdf",
+        size: 4096,
+        kind: "slides",
+        mime: "application/pdf",
+        chars: 100,
+        has_preview: true,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-pdf-1")
+    expect(await within(card).findByRole("img")).toHaveAttribute(
+      "src",
+      "blob:pdf-material",
+    )
+    expect(within(card).getByTestId("material-badge-pdf-1")).toHaveTextContent("PDF")
+
+    fireEvent.click(within(card).getByRole("button", { name: "Открыть PDF" }))
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/materials/pdf-1/content",
+        expect.objectContaining({
+          headers: { "X-Session-Id": "session-saved" },
+        }),
+      ),
+    )
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        "blob:pdf-material",
+        "_blank",
+        "noopener,noreferrer",
+      ),
+    )
+  })
+
+  it.each([
+    ["notes.txt", "TXT"],
+    ["outline.md", "MD"],
+  ])("shows %s as a card without an image", async (name, badge) => {
+    const { fetchMock } = await renderRestoredMaterials([
+      {
+        id: `file-${badge}`,
+        name,
+        size: 512,
+        kind: "slides",
+        mime: name.endsWith(".md") ? "text/markdown" : "text/plain",
+        chars: 10,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId(`material-file-${badge}`)
+    expect(within(card).getByTestId(`material-badge-file-${badge}`)).toHaveTextContent(
+      badge,
+    )
+    expect(within(card).queryByRole("img")).not.toBeInTheDocument()
+    expect(within(card).getByText("Превью нет")).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).endsWith("/preview")),
+    ).toBe(false)
+  })
+
+  it("keeps a document card without an image when no preview was generated", async () => {
+    await renderRestoredMaterials([
+      {
+        id: "docx-1",
+        name: "конспект.docx",
+        size: 1024,
+        kind: "slides",
+        mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        chars: 50,
+        has_preview: false,
+      },
+    ])
+
+    const card = await screen.findByTestId("material-docx-1")
+    expect(within(card).getByTestId("material-badge-docx-1")).toHaveTextContent("DOCX")
+    expect(within(card).queryByRole("img")).not.toBeInTheDocument()
+    expect(within(card).getByText("Превью нет")).toBeInTheDocument()
+    expect(within(card).queryByRole("button", { name: "Открыть PDF" })).not.toBeInTheDocument()
   })
 
   it("limits the context to 4000 characters and shows a counter", async () => {

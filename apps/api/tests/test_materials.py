@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 from docx import Document
@@ -29,6 +29,22 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake png body"
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"fake jpeg body"
 WEBP_BYTES = b"RIFF\x00\x00\x00\x00WEBP" + b"fake webp body"
 GIF_BYTES = b"GIF89a" + b"fake gif body"
+PREVIEW_PNG = b"\x89PNG\r\n\x1a\n" + b"converted first page"
+
+
+class FakePreviewConverter:
+    def __init__(self, png: bytes | None = PREVIEW_PNG) -> None:
+        self.png = png
+        self.calls: list[tuple[str, bytes]] = []
+
+    def first_page_png(self, extension: str, data: bytes) -> bytes | None:
+        self.calls.append((extension, data))
+        return self.png
+
+
+class ExplodingPreviewConverter:
+    def first_page_png(self, extension: str, data: bytes) -> bytes | None:
+        raise RuntimeError("LibreOffice crashed")
 
 
 def pdf_bytes(text: str) -> bytes:
@@ -85,7 +101,7 @@ def upload(
 
 
 def test_all_supported_slide_formats_are_parsed() -> None:
-    materials = SessionMaterials()
+    materials = SessionMaterials(preview_converter=FakePreviewConverter())
 
     cases = [
         ("notes.txt", b"Plain lecture notes"),
@@ -492,3 +508,204 @@ def test_endpoint_rejects_oversized_body(monkeypatch: pytest.MonkeyPatch) -> Non
         response = upload(client, session.session_id, "notes.txt", b"123456")
 
     assert response.status_code == 413
+
+
+def test_photo_preview_serves_stored_bytes_with_the_photo_mime_type() -> None:
+    converter = FakePreviewConverter()
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=converter,
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        uploaded = upload(client, session.session_id, "доска.png", PNG_BYTES)
+        file = uploaded.json()["files"][0]
+        preview = client.get(
+            f"/api/materials/{file['id']}/preview",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert uploaded.status_code == 200
+    assert file["has_preview"] is True
+    assert preview.status_code == 200
+    assert preview.content == PNG_BYTES
+    assert preview.headers["content-type"] == "image/png"
+    assert converter.calls == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "data"),
+    [
+        ("slides.pdf", pdf_bytes("PDF lecture text")),
+        ("deck.pptx", pptx_bytes("Lecture slide", "Supervised learning")),
+        ("notes.docx", docx_bytes("DOCX lecture text")),
+    ],
+)
+def test_document_preview_is_converted_once_at_upload(filename: str, data: bytes) -> None:
+    converter = FakePreviewConverter()
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=converter,
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        uploaded = upload(client, session.session_id, filename, data)
+        file = uploaded.json()["files"][0]
+        preview = client.get(
+            f"/api/materials/{file['id']}/preview",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert uploaded.status_code == 200
+    assert converter.calls == [(Path(filename).suffix, data)]
+    assert file["has_preview"] is True
+    assert preview.status_code == 200
+    assert preview.content == PREVIEW_PNG
+    assert preview.headers["content-type"] == "image/png"
+
+
+@pytest.mark.parametrize("filename", ["notes.txt", "outline.md"])
+def test_text_materials_have_no_preview(filename: str) -> None:
+    converter = FakePreviewConverter()
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=converter,
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        uploaded = upload(client, session.session_id, filename, b"lecture text")
+        file = uploaded.json()["files"][0]
+        preview = client.get(
+            f"/api/materials/{file['id']}/preview",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert uploaded.status_code == 200
+    assert file["has_preview"] is False
+    assert converter.calls == []
+    assert preview.status_code == 404
+    assert preview.json()["detail"] == "Превью материала недоступно."
+
+
+@pytest.mark.parametrize(
+    "converter",
+    [FakePreviewConverter(png=None), ExplodingPreviewConverter()],
+    ids=["unavailable", "crashed"],
+)
+def test_upload_succeeds_without_a_preview_when_conversion_fails(
+    converter: FakePreviewConverter | ExplodingPreviewConverter,
+) -> None:
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=converter,
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        uploaded = upload(client, session.session_id, "notes.docx", docx_bytes("Текст"))
+        file = uploaded.json()["files"][0]
+        preview = client.get(
+            f"/api/materials/{file['id']}/preview",
+            headers={"X-Session-Id": session.session_id},
+        )
+        listed = client.get(
+            "/api/materials",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert uploaded.status_code == 200
+    assert file["name"] == "notes.docx"
+    assert file["has_preview"] is False
+    assert preview.status_code == 404
+    assert [item["name"] for item in listed.json()["files"]] == ["notes.docx"]
+
+
+def test_material_content_serves_the_original_pdf_for_viewing() -> None:
+    data = pdf_bytes("PDF lecture text")
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=FakePreviewConverter(),
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        uploaded = upload(client, session.session_id, "лекция.pdf", data)
+        file = uploaded.json()["files"][0]
+        content = client.get(
+            f"/api/materials/{file['id']}/content",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert content.status_code == 200
+    assert content.content == data
+    assert content.headers["content-type"] == "application/pdf"
+    disposition = unquote(content.headers["content-disposition"])
+    assert disposition.startswith("inline;")
+    assert "лекция.pdf" in disposition
+
+
+def test_preview_and_content_reject_unknown_files_and_sessions() -> None:
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=FakePreviewConverter(),
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        no_header = client.get(f"/api/materials/{'x'}/preview")
+        missing_file = client.get(
+            "/api/materials/not-there/preview",
+            headers={"X-Session-Id": session.session_id},
+        )
+        missing_content = client.get(
+            "/api/materials/not-there/content",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert no_header.status_code == 400
+    assert missing_file.status_code == 404
+    assert missing_file.json()["detail"] == "Файл не найден."
+    assert missing_content.status_code == 404
+
+
+def test_legacy_slides_alias_serves_preview_and_content() -> None:
+    app = create_app(
+        sweeper_interval_seconds=None,
+        llm_provider=FakeLLM(),
+        preview_converter=FakePreviewConverter(),
+    )
+    session = app.state.session_manager.start(None)
+
+    with TestClient(app) as client:
+        uploaded = upload(
+            client,
+            session.session_id,
+            "deck.pptx",
+            pptx_bytes("Лекция", "Материал"),
+            path="/api/slides",
+        )
+        file = uploaded.json()["files"][0]
+        preview = client.get(
+            f"/api/slides/{file['id']}/preview",
+            headers={"X-Session-Id": session.session_id},
+        )
+        content = client.get(
+            f"/api/slides/{file['id']}/content",
+            headers={"X-Session-Id": session.session_id},
+        )
+
+    assert preview.status_code == 200
+    assert preview.content == PREVIEW_PNG
+    assert content.status_code == 200
+    assert content.headers["content-type"] == (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )

@@ -6,10 +6,18 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from time import perf_counter
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
@@ -43,6 +51,7 @@ from app.llm import LLMImage, LLMProvider
 from app.logging import configure_logging
 from app.materials import MAX_FILE_BYTES, MaterialError, MaterialFile, MaterialKind
 from app.pipeline import AudioPipeline, VADFactory
+from app.previews import LibreOfficePreviewConverter, PreviewConverter
 from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
@@ -62,6 +71,7 @@ class MaterialFileResponse(BaseModel):
     kind: MaterialKind
     mime: str
     chars: int
+    has_preview: bool
 
 
 class MaterialsResponseModel(BaseModel):
@@ -90,6 +100,7 @@ def create_app(
     asr_provider: ASRProvider | None = None,
     llm_provider: LLMProvider | None = None,
     audio_config: AudioConfig | None = None,
+    preview_converter: PreviewConverter | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else Settings()
     configure_logging(resolved_settings.log_level)
@@ -103,7 +114,14 @@ def create_app(
         llm_provider if llm_provider is not None else build_llm_provider(resolved_settings)
     )
     resolved_audio_config = audio_config if audio_config is not None else AudioConfig()
-    session_manager = SessionManager(clock=resolved_clock, limits=limits)
+    resolved_preview_converter = (
+        preview_converter if preview_converter is not None else LibreOfficePreviewConverter()
+    )
+    session_manager = SessionManager(
+        clock=resolved_clock,
+        limits=limits,
+        preview_converter=resolved_preview_converter,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -136,6 +154,7 @@ def create_app(
     app.state.asr_provider = resolved_asr
     app.state.llm_provider = resolved_llm
     app.state.vad_factory = resolved_vad_factory
+    app.state.preview_converter = resolved_preview_converter
 
     @app.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -148,6 +167,12 @@ def create_app(
         if session is None:
             raise HTTPException(status_code=404, detail="Сессия не найдена.")
         return session
+
+    def require_material(session: Session, file_id: str) -> MaterialFile:
+        for file in session.materials.files:
+            if file.file_id == file_id:
+                return file
+        raise HTTPException(status_code=404, detail="Файл не найден.")
 
     @app.post("/api/materials", response_model=MaterialsResponseModel)
     @app.post(
@@ -199,6 +224,42 @@ def create_app(
     ) -> MaterialsResponseModel:
         session = require_session(x_session_id)
         return _materials_payload(session.materials.files)
+
+    @app.get("/api/materials/{file_id}/preview")
+    @app.get(
+        "/api/slides/{file_id}/preview",
+        include_in_schema=False,
+    )
+    def material_preview(
+        file_id: str,
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> Response:
+        session = require_session(x_session_id)
+        file = require_material(session, file_id)
+        if file.kind == "photo":
+            return Response(content=file.data, media_type=file.mime)
+        if file.preview is not None:
+            return Response(content=file.preview, media_type="image/png")
+        raise HTTPException(status_code=404, detail="Превью материала недоступно.")
+
+    @app.get("/api/materials/{file_id}/content")
+    @app.get(
+        "/api/slides/{file_id}/content",
+        include_in_schema=False,
+    )
+    def material_content(
+        file_id: str,
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> Response:
+        session = require_session(x_session_id)
+        file = require_material(session, file_id)
+        return Response(
+            content=file.data,
+            media_type=file.mime,
+            headers={
+                "Content-Disposition": f"inline; filename*=UTF-8''{quote(file.name)}",
+            },
+        )
 
     @app.delete("/api/materials/{file_id}", response_model=MaterialsResponseModel)
     @app.delete(
@@ -467,9 +528,7 @@ def create_app(
                     if session_id is None:
                         await sink.send(_not_started_error())
                         continue
-                    session = session_manager.update_context(
-                        session_id, event.context or None
-                    )
+                    session = session_manager.update_context(session_id, event.context or None)
                     if session is None:
                         session_id = None
                         await sink.send(_not_started_error())
@@ -750,6 +809,7 @@ def _materials_payload(files: Sequence[MaterialFile]) -> MaterialsResponseModel:
                 kind=file.kind,
                 mime=file.mime,
                 chars=file.chars,
+                has_preview=file.has_preview,
             )
             for file in files
         ]

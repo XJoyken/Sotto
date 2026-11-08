@@ -6,6 +6,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from app.materials import SessionMaterials
+from app.previews import LibreOfficePreviewConverter, PreviewConverter
 from app.transcript import SessionTranscript
 
 
@@ -46,9 +47,15 @@ class EndedSession:
 class SessionManager:
     """Process-local registry of active lecture sessions."""
 
-    def __init__(self, clock: Clock, limits: SessionLimits | None = None) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        limits: SessionLimits | None = None,
+        preview_converter: PreviewConverter | None = None,
+    ) -> None:
         self._clock = clock
         self._limits = limits or SessionLimits()
+        self._preview_converter = preview_converter or LibreOfficePreviewConverter()
         self._sessions: dict[str, Session] = {}
 
     @property
@@ -63,6 +70,7 @@ class SessionManager:
             started_at=now,
             last_activity_at=now,
             recording=True,
+            materials=SessionMaterials(preview_converter=self._preview_converter),
         )
         self._sessions[session.session_id] = session
         return session

@@ -7,6 +7,7 @@ export type MaterialFile = {
   kind: MaterialKind
   mime: string
   chars: number
+  has_preview?: boolean
 }
 
 export type MaterialsResponse = {
@@ -45,6 +46,22 @@ export class MaterialPreparationError extends Error {
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".")
   return dot === -1 ? "" : name.slice(dot).toLowerCase()
+}
+
+export function materialTypeLabel(name: string): string {
+  const extension = extensionOf(name)
+  return extension === "" ? "ФАЙЛ" : extension.slice(1).toUpperCase()
+}
+
+export function isPdfMaterial(file: MaterialFile): boolean {
+  return file.mime === "application/pdf" || extensionOf(file.name) === ".pdf"
+}
+
+export function formatMaterialSize(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} КБ`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
 }
 
 export function isPhotoFile(file: File): boolean {
