@@ -11,6 +11,7 @@ export const errorCodeSchema = z.enum([
   "no_question",
   "answer_in_progress",
   "session_limit",
+  "session_not_found",
 ])
 
 const isoDateTimeSchema = z.iso.datetime({ offset: true })
@@ -18,6 +19,15 @@ const isoDateTimeSchema = z.iso.datetime({ offset: true })
 export const sessionStartEventSchema = z.strictObject({
   type: z.literal("session.start"),
   context: z.string().max(MAX_CONTEXT_CHARS).optional(),
+})
+
+export const sessionResumeEventSchema = z.strictObject({
+  type: z.literal("session.resume"),
+  sessionId: z.string().min(1),
+})
+
+export const sessionResetEventSchema = z.strictObject({
+  type: z.literal("session.reset"),
 })
 
 export const answerRequestEventSchema = z.strictObject({
@@ -33,6 +43,13 @@ export const sessionStartedEventSchema = z.strictObject({
   type: z.literal("session.started"),
   sessionId: z.string().min(1),
   startedAt: isoDateTimeSchema,
+  context: z.string().max(MAX_CONTEXT_CHARS).nullable(),
+  restored: z.boolean(),
+})
+
+export const sessionPausedEventSchema = z.strictObject({
+  type: z.literal("session.paused"),
+  sessionId: z.string().min(1),
 })
 
 export const transcriptPartialEventSchema = z.strictObject({
@@ -84,12 +101,15 @@ export const sessionEndedEventSchema = z.strictObject({
 
 export const clientEventSchema = z.discriminatedUnion("type", [
   sessionStartEventSchema,
+  sessionResumeEventSchema,
+  sessionResetEventSchema,
   answerRequestEventSchema,
   sessionStopEventSchema,
 ])
 
 export const serverEventSchema = z.discriminatedUnion("type", [
   sessionStartedEventSchema,
+  sessionPausedEventSchema,
   transcriptPartialEventSchema,
   transcriptFinalEventSchema,
   answerStartedEventSchema,
@@ -103,5 +123,6 @@ export type ErrorCode = z.infer<typeof errorCodeSchema>
 export type ClientEvent = z.infer<typeof clientEventSchema>
 export type ServerEvent = z.infer<typeof serverEventSchema>
 export type SessionStartedEvent = z.infer<typeof sessionStartedEventSchema>
+export type SessionPausedEvent = z.infer<typeof sessionPausedEventSchema>
 export type SessionEndedEvent = z.infer<typeof sessionEndedEventSchema>
 export type ErrorEvent = z.infer<typeof errorEventSchema>

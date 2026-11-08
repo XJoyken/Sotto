@@ -17,6 +17,7 @@ type ErrorCode = Literal[
     "no_question",
     "answer_in_progress",
     "session_limit",
+    "session_not_found",
 ]
 
 
@@ -40,6 +41,15 @@ class SessionStartEvent(ContractModel):
     context: str | None = Field(default=None, max_length=MAX_CONTEXT_CHARS)
 
 
+class SessionResumeEvent(ContractModel):
+    type: Literal["session.resume"]
+    session_id: str = Field(min_length=1)
+
+
+class SessionResetEvent(ContractModel):
+    type: Literal["session.reset"]
+
+
 class AnswerRequestEvent(ContractModel):
     type: Literal["answer.request"]
     question: str | None = None
@@ -56,6 +66,13 @@ class SessionStartedEvent(ContractModel):
     type: Literal["session.started"]
     session_id: str
     started_at: datetime
+    context: str | None = Field(default=None, max_length=MAX_CONTEXT_CHARS)
+    restored: bool
+
+
+class SessionPausedEvent(ContractModel):
+    type: Literal["session.paused"]
+    session_id: str = Field(min_length=1)
 
 
 class TranscriptPartialEvent(ContractModel):
@@ -106,12 +123,17 @@ class SessionEndedEvent(ContractModel):
 
 
 type ClientEvent = Annotated[
-    SessionStartEvent | AnswerRequestEvent | SessionStopEvent,
+    SessionStartEvent
+    | SessionResumeEvent
+    | SessionResetEvent
+    | AnswerRequestEvent
+    | SessionStopEvent,
     Field(discriminator="type"),
 ]
 
 type ServerEvent = Annotated[
     SessionStartedEvent
+    | SessionPausedEvent
     | TranscriptPartialEvent
     | TranscriptFinalEvent
     | AnswerStartedEvent

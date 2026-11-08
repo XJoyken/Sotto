@@ -11,9 +11,16 @@ from app.events import ClientEvent, ServerEvent
 
 CONTRACTS_DIR = Path(__file__).resolve().parents[3] / "contracts"
 
-EXPECTED_CLIENT_EVENT_TYPES = {"session.start", "answer.request", "session.stop"}
+EXPECTED_CLIENT_EVENT_TYPES = {
+    "session.start",
+    "session.stop",
+    "session.resume",
+    "session.reset",
+    "answer.request",
+}
 EXPECTED_SERVER_EVENT_TYPES = {
     "session.started",
+    "session.paused",
     "transcript.partial",
     "transcript.final",
     "answer.started",
@@ -58,6 +65,9 @@ def test_server_fixtures_match_server_event_contract() -> None:
         {"type": "unknown.event"},
         {"type": "session.start", "context": "x" * 4001},
         {"type": "session.start", "unexpected": True},
+        {"type": "session.resume", "sessionId": ""},
+        {"type": "session.resume"},
+        {"type": "session.reset", "unexpected": True},
     ],
 )
 def test_client_contract_rejects_malformed_events(payload: dict[str, Any]) -> None:
@@ -69,6 +79,8 @@ def test_client_contract_rejects_malformed_events(payload: dict[str, Any]) -> No
     "payload",
     [
         {"type": "session.started", "sessionId": "example", "startedAt": "not-a-date"},
+        {"type": "session.started", "sessionId": "example", "startedAt": "2026-01-01T10:00:00Z"},
+        {"type": "session.paused", "sessionId": ""},
         {"type": "session.ended", "sessionId": "example", "durationMs": -1},
         {"type": "error", "code": "not_a_code", "message": "x", "recoverable": True},
     ],

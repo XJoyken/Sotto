@@ -28,9 +28,13 @@ from app.events import (
     ErrorEvent,
     ServerEvent,
     SessionEndedEvent,
+    SessionPausedEvent,
+    SessionResetEvent,
+    SessionResumeEvent,
     SessionStartedEvent,
     SessionStartEvent,
     SessionStopEvent,
+    TranscriptFinalEvent,
     client_event_adapter,
 )
 from app.gemini_llm import SLIDES_PROMPT_HEADER
@@ -39,7 +43,6 @@ from app.logging import configure_logging
 from app.pipeline import AudioPipeline, VADFactory
 from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
 from app.slides import MAX_FILE_BYTES, SlideError, SlideFile
-from app.transcript import SessionTranscript
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
 
@@ -175,6 +178,13 @@ def create_app(
         )
         return _slides_payload(session.slides.files)
 
+    @app.get("/api/slides", response_model=SlidesResponseModel)
+    def list_slides(
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> SlidesResponseModel:
+        session = require_session(x_session_id)
+        return _slides_payload(session.slides.files)
+
     @app.delete("/api/slides/{file_id}", response_model=SlidesResponseModel)
     def delete_slide(
         file_id: str,
@@ -196,7 +206,6 @@ def create_app(
         sink = EventSink(websocket)
         session_id: str | None = None
         pipeline: AudioPipeline | None = None
-        transcript: SessionTranscript | None = None
         answer_task: asyncio.Task[None] | None = None
 
         async def stop_answer() -> None:
@@ -238,22 +247,57 @@ def create_app(
             finally:
                 answer_task = None
 
-        async def end_session_for_limit() -> None:
-            nonlocal session_id, pipeline, transcript
-            await stop_answer()
+        async def stop_pipeline() -> None:
+            nonlocal pipeline
             if pipeline is not None:
                 await pipeline.stop()
                 pipeline = None
-            ended = session_manager.end(session_id) if session_id is not None else None
-            session_id = None
-            transcript = None
+
+        def cancel_pipeline() -> None:
+            nonlocal pipeline
+            if pipeline is not None:
+                pipeline.cancel()
+                pipeline = None
+
+        def start_recording(session: Session) -> None:
+            nonlocal pipeline
+            pipeline = AudioPipeline(
+                session_id=session.session_id,
+                config=resolved_audio_config,
+                vad_factory=resolved_vad_factory,
+                asr=resolved_asr,
+                context=session.context,
+                transcript=session.transcript,
+                log_transcript=resolved_settings.log_transcript,
+                send_event=sink.send,
+                time_offset_ms=session.transcript.last_end_ms,
+            )
+            pipeline.start()
+
+        async def start_new_session(context: str | None) -> Session:
+            nonlocal session_id
+            session = session_manager.start(context)
+            session_id = session.session_id
             await sink.send(
-                _error(
-                    code="session_limit",
-                    message="Максимальная длительность сессии — 4 часа.",
-                    recoverable=False,
+                SessionStartedEvent(
+                    type="session.started",
+                    session_id=session.session_id,
+                    started_at=session.started_at,
+                    context=session.context,
+                    restored=False,
                 )
             )
+            start_recording(session)
+            return session
+
+        async def end_session_for_limit(session: Session) -> None:
+            nonlocal session_id
+            await stop_answer()
+            await stop_pipeline()
+            if session_id == session.session_id:
+                session_id = None
+            ended = session_manager.end(session.session_id)
+            await sink.send(_session_limit_error())
             if ended is not None:
                 await sink.send(
                     SessionEndedEvent(
@@ -263,19 +307,42 @@ def create_app(
                     )
                 )
 
+        async def detach_missing_session() -> None:
+            nonlocal session_id
+            if session_id is None:
+                return
+            if session_manager.get(session_id) is not None:
+                return
+            cancel_pipeline()
+            session_id = None
+
+        async def send_transcript_replay(session: Session) -> None:
+            for line in session.transcript.final_lines:
+                await sink.send(
+                    TranscriptFinalEvent(
+                        type="transcript.final",
+                        segment_id=line.segment_id,
+                        text=line.text,
+                        start_ms=line.start_ms,
+                        end_ms=line.end_ms,
+                    )
+                )
+
         try:
             while True:
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
                     break
 
+                await detach_missing_session()
+                if session_id is not None:
+                    session = session_manager.get(session_id)
+                    if session is not None and session_manager.is_over_duration_limit(session):
+                        await end_session_for_limit(session)
+                        continue
+
                 raw_bytes = message.get("bytes")
                 if raw_bytes is not None:
-                    if session_id is not None:
-                        session = session_manager.get(session_id)
-                        if session is not None and session_manager.is_over_duration_limit(session):
-                            await end_session_for_limit()
-                            continue
                     await _handle_audio_frame(
                         raw_bytes,
                         sink=sink,
@@ -311,14 +378,6 @@ def create_app(
                     await sink.send(_validation_error_event(exc))
                     continue
 
-                if session_id is not None:
-                    session = session_manager.get(session_id)
-                    if session is None:
-                        session_id = None
-                    elif session_manager.is_over_duration_limit(session):
-                        await end_session_for_limit()
-                        continue
-
                 if isinstance(event, SessionStartEvent):
                     if session_id is not None:
                         await sink.send(
@@ -329,50 +388,83 @@ def create_app(
                             )
                         )
                         continue
-                    session = session_manager.start(event.context)
+                    await start_new_session(event.context)
+                elif isinstance(event, SessionResumeEvent):
+                    if session_id is not None and session_id != event.session_id:
+                        await sink.send(
+                            _error(
+                                code="invalid_event",
+                                message="К этой сессии уже подключено другое соединение.",
+                                recoverable=True,
+                            )
+                        )
+                        continue
+                    session = session_manager.get(event.session_id)
+                    if session is None:
+                        await sink.send(_session_not_found_error())
+                        continue
+                    if session_manager.is_over_duration_limit(session):
+                        await end_session_for_limit(session)
+                        continue
+                    await stop_answer()
+                    await stop_pipeline()
+                    session_manager.touch(session.session_id)
+                    session.recording = True
                     session_id = session.session_id
-                    transcript = SessionTranscript()
                     await sink.send(
                         SessionStartedEvent(
                             type="session.started",
                             session_id=session.session_id,
                             started_at=session.started_at,
+                            context=session.context,
+                            restored=True,
                         )
                     )
-                    pipeline = AudioPipeline(
-                        session_id=session.session_id,
-                        config=resolved_audio_config,
-                        vad_factory=resolved_vad_factory,
-                        asr=resolved_asr,
-                        context=event.context,
-                        transcript=transcript,
-                        log_transcript=resolved_settings.log_transcript,
-                        send_event=sink.send,
-                    )
-                    pipeline.start()
+                    await send_transcript_replay(session)
+                    start_recording(session)
                 elif isinstance(event, SessionStopEvent):
                     if session_id is None:
                         await sink.send(_not_started_error())
                         continue
                     await stop_answer()
-                    if pipeline is not None:
-                        await pipeline.stop()
-                        pipeline = None
-                    ended = session_manager.end(session_id)
-                    session_id = None
-                    transcript = None
-                    if ended is None:
+                    await stop_pipeline()
+                    session_manager.touch(session_id)
+                    session = session_manager.get(session_id)
+                    if session is None:
+                        session_id = None
                         await sink.send(_not_started_error())
                         continue
+                    session.recording = False
                     await sink.send(
-                        SessionEndedEvent(
-                            type="session.ended",
-                            session_id=ended.session.session_id,
-                            duration_ms=ended.duration_ms,
+                        SessionPausedEvent(
+                            type="session.paused",
+                            session_id=session.session_id,
                         )
                     )
+                elif isinstance(event, SessionResetEvent):
+                    if session_id is None:
+                        await sink.send(_not_started_error())
+                        continue
+                    await stop_answer()
+                    await stop_pipeline()
+                    ended = session_manager.end(session_id)
+                    session_id = None
+                    if ended is not None:
+                        await sink.send(
+                            SessionEndedEvent(
+                                type="session.ended",
+                                session_id=ended.session.session_id,
+                                duration_ms=ended.duration_ms,
+                            )
+                        )
+                    await start_new_session(None)
                 elif isinstance(event, AnswerRequestEvent):
-                    if session_id is None or transcript is None:
+                    if session_id is None:
+                        await sink.send(_not_started_error())
+                        continue
+                    session = session_manager.get(session_id)
+                    if session is None:
+                        session_id = None
                         await sink.send(_not_started_error())
                         continue
                     if answer_task is not None and not answer_task.done():
@@ -388,7 +480,7 @@ def create_app(
                     session_manager.touch(session_id)
                     question = (event.question or "").strip()
                     if not question:
-                        question = transcript.last_final_text() or ""
+                        question = session.transcript.last_final_text() or ""
                     if not question:
                         await sink.send(
                             _error(
@@ -399,14 +491,13 @@ def create_app(
                         )
                         continue
 
-                    session = session_manager.get(session_id)
-                    lecture_context = (session.context or "") if session is not None else ""
-                    slides_excerpt = session.slides.prompt_excerpt() if session is not None else ""
+                    lecture_context = session.context or ""
+                    slides_excerpt = session.slides.prompt_excerpt()
                     if slides_excerpt:
                         lecture_context = (
                             f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{slides_excerpt}"
                         ).strip()
-                    transcript_excerpt = transcript.excerpt_last_minutes()
+                    transcript_excerpt = session.transcript.excerpt_last_minutes()
                     answer_id = uuid4().hex
                     logger.info(
                         "answer request session=%s answer=%s provider=%s model=%s "
@@ -431,11 +522,11 @@ def create_app(
             pass
         finally:
             await stop_answer()
-            if pipeline is not None:
-                pipeline.cancel()
+            cancel_pipeline()
             if session_id is not None:
-                session_manager.end(session_id)
-            transcript = None
+                session = session_manager.get(session_id)
+                if session is not None:
+                    session.recording = False
 
     return app
 
@@ -625,6 +716,22 @@ def _not_started_error() -> ErrorEvent:
     return _error(
         code="invalid_event",
         message="Сначала начните сессию.",
+        recoverable=True,
+    )
+
+
+def _session_limit_error() -> ErrorEvent:
+    return _error(
+        code="session_limit",
+        message="Максимальная длительность сессии: 4 часа.",
+        recoverable=False,
+    )
+
+
+def _session_not_found_error() -> ErrorEvent:
+    return _error(
+        code="session_not_found",
+        message="Сессия не найдена или истекла. Начните новую.",
         recoverable=True,
     )
 

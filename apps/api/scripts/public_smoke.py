@@ -71,7 +71,7 @@ def check_websocket(base_url: str, headers: dict[str, str], timeout: float) -> N
         socket.send(json.dumps({"type": "session.stop"}))
         while True:
             event = _receive_json(socket, timeout)
-            if event.get("type") == "session.ended":
+            if event.get("type") == "session.paused":
                 break
 
     elapsed_ms = (time.perf_counter() - started) * 1000

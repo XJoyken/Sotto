@@ -32,6 +32,12 @@ class SessionTranscript:
         self._lines.append(line)
         self._lines.sort(key=lambda item: (item.start_ms, item.end_ms))
 
+    @property
+    def last_end_ms(self) -> int:
+        if not self._lines:
+            return 0
+        return max(line.end_ms for line in self._lines)
+
     def last_final_text(self) -> str | None:
         if not self._lines:
             return None
