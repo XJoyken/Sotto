@@ -66,7 +66,11 @@ are removed. The answer card sends a typed question (or asks about the latest fi
 detected spoken questions automatically, and shows the streamed response from the fake LLM by
 default; set `LLM_PROVIDER=gemini` to use the real Gemini adapter. Answers that need general
 knowledge instead of lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
-scroll area. PDF/PPTX/DOCX/TXT/MD slides up to 50 MB can be added to a session. Stopping either
+scroll area. Lecture materials accept PDF, PPTX, DOCX, TXT and MD slides plus JPEG, PNG, WebP and GIF
+board photos: up to 50 MB per file, 10 files and 150 MB per session. Materials can be added before
+recording starts, while it runs or during a pause, by dragging files onto the highlighted zone or
+through the file picker. Photos are downscaled in the browser to 1920px on the long side and
+re-encoded as JPEG at quality 0.85; a GIF keeps its first frame. Stopping either
 process stops both (`concurrently --kill-others`).
 
 ## Production deployment
@@ -309,9 +313,9 @@ in the walking-skeleton tickets.
 │   │   │   ├── gemini_llm.py Real Gemini answer adapter
 │   │   │   ├── groq_asr.py   Real Groq Whisper adapter
 │   │   │   ├── llm.py        LLM protocol and deterministic fake
+│   │   │   ├── materials.py  In-memory material parsing and session storage
 │   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
-│   │   │   ├── slides.py     In-memory slide parsing and session storage
 │   │   │   ├── smoke.py      Public smoke URL/header helpers
 │   │   │   ├── transcript.py Final transcript store and 10-minute excerpt
 │   │   │   └── main.py       App factory, /api/health, /ws endpoint
@@ -340,7 +344,7 @@ in the walking-skeleton tickets.
 
 ## WebSocket contract and session lifecycle
 
-The realtime browser/server seam is `GET /ws`. Slide uploads use the REST endpoints described
+The realtime browser/server seam is `GET /ws`. Material uploads use the REST endpoints described
 below. Every JSON event has a `type` field; both sides validate events against the same shapes:
 
 - API: Pydantic discriminated unions in `apps/api/app/events.py`.
@@ -405,16 +409,22 @@ same interface.
 - The transcript scrolls inside a fixed-height window. Auto-scroll pauses when the user scrolls up,
   and a “вниз” button returns to the newest phrase.
 
-### Slide uploads
+### Material uploads
 
-- `POST /api/slides` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
-- `GET /api/slides` lists the current files with `X-Session-Id`, so a restored session can rebuild
-  its materials without re-uploading.
-- `DELETE /api/slides/{fileId}` removes a file.
-- Supported formats: PDF, PPTX, DOCX, TXT, MD; up to 50 MB per file, 5 files and 150 MB per session.
-- Text is parsed in memory, capped at 100k characters per file and 200k per session, and included
-  in the LLM prompt under “Слайды лекции”. Files never touch disk and live with the session: a pause
-  or disconnect keeps them, while reset or an hour of inactivity removes them.
+- `POST /api/materials` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
+  The legacy `/api/slides` path stays as a hidden alias for pages loaded before the rename.
+- `GET /api/materials` lists the current files with `X-Session-Id`, so a restored session can rebuild
+  its materials without re-uploading. Each file reports `kind`, `mime`, `size` and parsed `chars`.
+- `DELETE /api/materials/{fileId}` removes a file.
+- Supported formats: PDF, PPTX, DOCX, TXT and MD slides, plus JPEG, PNG, WebP and GIF board photos;
+  up to 50 MB per file, 10 files and 150 MB per session.
+- Slide text is parsed in memory, capped at 100k characters per file and 200k per session, and
+  included in the LLM prompt under “Слайды лекции”. Photos are stored as image bytes and are not
+  parsed into text.
+- The browser downscales a photo to 1920px on the long side, re-encodes it as JPEG at quality 0.85
+  and keeps only the first frame of a GIF before upload.
+- Files never touch disk and live with the session: a pause or disconnect keeps them, while reset or
+  an hour of inactivity removes them.
 
 ## CI
 

@@ -20,14 +20,72 @@ beforeEach(() => {
   )
 })
 
+const originalToBlob = HTMLCanvasElement.prototype.toBlob
+const originalCreateElement = document.createElement.bind(document)
+
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  if (originalToBlob === undefined) {
+    delete (HTMLCanvasElement.prototype as { toBlob?: unknown }).toBlob
+  } else {
+    Object.defineProperty(HTMLCanvasElement.prototype, "toBlob", {
+      configurable: true,
+      writable: true,
+      value: originalToBlob,
+    })
+  }
   window.localStorage.clear()
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     value: "visible",
   })
 })
+
+function installPhotoPipeline(width = 4000, height = 3000) {
+  const bitmap = { width, height, close: vi.fn() }
+  const createImageBitmapMock = vi.fn().mockResolvedValue(bitmap)
+  vi.stubGlobal("createImageBitmap", createImageBitmapMock)
+
+  const drawImage = vi.fn()
+  let renderedCanvas: HTMLCanvasElement | null = null
+  const createElement = originalCreateElement
+  vi.spyOn(document, "createElement").mockImplementation(
+    ((tagName: string, options?: ElementCreationOptions) => {
+      const element = createElement(tagName, options)
+      if (tagName === "canvas") {
+        renderedCanvas = element as HTMLCanvasElement
+      }
+      return element
+    }) as typeof document.createElement,
+  )
+  const context = { drawImage } as unknown as CanvasRenderingContext2D
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    (() => context) as unknown as typeof HTMLCanvasElement.prototype.getContext,
+  )
+
+  let blobArgs: { type?: string; quality?: number } | null = null
+  Object.defineProperty(HTMLCanvasElement.prototype, "toBlob", {
+    configurable: true,
+    writable: true,
+    value: (callback: BlobCallback, type?: string, quality?: number) => {
+      blobArgs = { type, quality }
+      callback(new Blob(["jpeg body"], { type: "image/jpeg" }))
+    },
+  })
+
+  return {
+    bitmap,
+    createImageBitmapMock,
+    drawImage,
+    get renderedCanvas() {
+      return renderedCanvas
+    },
+    get blobArgs() {
+      return blobArgs
+    },
+  }
+}
 
 async function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
@@ -49,10 +107,12 @@ type RenderOptions = {
   attach?: boolean
 }
 
-type SlideFixture = {
+type MaterialFixture = {
   id: string
   name: string
   size: number
+  kind: "slides" | "photo"
+  mime: string
   chars: number
 }
 
@@ -82,14 +142,14 @@ function jsonResponse(body: unknown, status = 200) {
   }
 }
 
-function mockApiFetch({ slides = [] }: { slides?: SlideFixture[] } = {}) {
+function mockApiFetch({ materials = [] }: { materials?: MaterialFixture[] } = {}) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url === "/api/health") {
       return Promise.resolve(healthResponse())
     }
-    if (url === "/api/slides" && (init?.method ?? "GET") === "GET") {
-      return Promise.resolve(jsonResponse({ files: slides }))
+    if (url === "/api/materials" && (init?.method ?? "GET") === "GET") {
+      return Promise.resolve(jsonResponse({ files: materials }))
     }
     return Promise.resolve(jsonResponse({ files: [] }))
   })
@@ -229,7 +289,24 @@ describe("session UI with a fake SessionClient", () => {
   it("restores the saved session with transcript, materials, and a restored hint", async () => {
     window.localStorage.setItem("sotto:session-id", "session-saved")
     const fetchMock = mockApiFetch({
-      slides: [{ id: "slide-1", name: "конспект.pdf", size: 2048, chars: 100 }],
+      materials: [
+        {
+          id: "slide-1",
+          name: "конспект.pdf",
+          size: 2048,
+          kind: "slides",
+          mime: "application/pdf",
+          chars: 100,
+        },
+        {
+          id: "photo-1",
+          name: "доска.png",
+          size: 3 * 1024 * 1024,
+          kind: "photo",
+          mime: "image/png",
+          chars: 0,
+        },
+      ],
     })
     const { client, capture } = await renderSessionApp({ attach: false })
 
@@ -262,12 +339,15 @@ describe("session UI with a fake SessionClient", () => {
 
     expect(await screen.findByText("Фраза из прежней лекции")).toBeInTheDocument()
     expect(await screen.findByText(/конспект\.pdf/)).toBeInTheDocument()
+    expect(screen.getByTestId("material-slide-1")).toHaveTextContent("2 КБ")
+    expect(screen.getByTestId("material-photo-1")).toHaveTextContent("доска.png")
+    expect(screen.getByTestId("material-photo-1")).toHaveTextContent("3.0 МБ")
     const hint = screen.getByTestId("restored-session-hint")
     expect(hint).toHaveTextContent(/восстановлена/i)
     expect(hint).toHaveTextContent(/начата/i)
     expect(hint).toHaveTextContent(/37 мин/)
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/slides",
+      "/api/materials",
       expect.objectContaining({
         headers: { "X-Session-Id": "session-saved" },
       }),
@@ -400,7 +480,16 @@ describe("session UI with a fake SessionClient", () => {
   it("asks for confirmation before resetting and starts a fresh workspace", async () => {
     window.localStorage.setItem("sotto:session-id", "session-old")
     mockApiFetch({
-      slides: [{ id: "slide-old", name: "старые.pdf", size: 2048, chars: 100 }],
+      materials: [
+        {
+          id: "slide-old",
+          name: "старые.pdf",
+          size: 2048,
+          kind: "slides",
+          mime: "application/pdf",
+          chars: 100,
+        },
+      ],
     })
     const { client, capture } = await renderSessionApp({ attach: false })
 
@@ -1200,7 +1289,7 @@ describe("session UI with a fake SessionClient", () => {
     ).toBe(false)
   })
 
-  it("uploads and removes lecture slides", async () => {
+  it("uploads and removes lecture materials", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -1210,7 +1299,16 @@ describe("session UI with a fake SessionClient", () => {
         ok: true,
         status: 200,
         json: async () => ({
-          files: [{ id: "slide-1", name: "лекция.pdf", size: 2048, chars: 100 }],
+          files: [
+            {
+              id: "slide-1",
+              name: "лекция.pdf",
+              size: 2048,
+              kind: "slides",
+              mime: "application/pdf",
+              chars: 100,
+            },
+          ],
         }),
       })
       .mockResolvedValueOnce({
@@ -1230,7 +1328,7 @@ describe("session UI with a fake SessionClient", () => {
     expect(await screen.findByText(/лекция\.pdf/)).toBeInTheDocument()
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
-      "/api/slides",
+      "/api/materials",
       expect.objectContaining({
         method: "POST",
         headers: expect.objectContaining({
@@ -1248,12 +1346,12 @@ describe("session UI with a fake SessionClient", () => {
     )
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      "/api/slides/slide-1",
+      "/api/materials/slide-1",
       expect.objectContaining({ method: "DELETE" }),
     )
   })
 
-  it("shows a slide upload error", async () => {
+  it("shows a material upload error", async () => {
     const { client } = await renderSessionApp()
     await startActiveSession(client)
 
@@ -1271,6 +1369,222 @@ describe("session UI with a fake SessionClient", () => {
     })
 
     expect(await screen.findByRole("alert")).toHaveTextContent("больше 50 МБ")
+  })
+
+  it("highlights the drop zone and uploads dropped files", async () => {
+    await renderSessionApp()
+    const fetchMock = mockApiFetch()
+    const zone = screen.getByTestId("material-drop-zone")
+
+    fireEvent.dragEnter(zone)
+
+    expect(zone).toHaveAttribute("data-dragging", "true")
+    expect(zone.className).toContain("ring-2")
+
+    fireEvent.dragLeave(zone)
+    expect(zone).toHaveAttribute("data-dragging", "false")
+
+    fireEvent.dragEnter(zone)
+    const file = new File(["dropped"], "конспект.pdf", {
+      type: "application/pdf",
+    })
+    fireEvent.drop(zone, { dataTransfer: { files: [file] } })
+
+    expect(zone).toHaveAttribute("data-dragging", "false")
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/materials",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    )
+  })
+
+  it.each(["ready", "recording", "paused"] as const)(
+    "uploads and removes materials while %s",
+    async (state) => {
+      const { client } = await renderSessionApp()
+      if (state === "recording") {
+        await startActiveSession(client)
+      }
+      if (state === "paused") {
+        await startActiveSession(client)
+        fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
+        act(() =>
+          client.emit({
+            type: "session.paused",
+            sessionId: "session-example-1",
+          }),
+        )
+      }
+
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse({
+            files: [
+              {
+                id: `file-${state}`,
+                name: `${state}.txt`,
+                size: 12,
+                kind: "slides",
+                mime: "text/plain",
+                chars: 12,
+              },
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse({ files: [] }))
+      vi.stubGlobal("fetch", fetchMock)
+
+      fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+        target: { files: [new File(["material"], `${state}.txt`)] },
+      })
+
+      expect(await screen.findByText(new RegExp(`${state}\\.txt`))).toBeInTheDocument()
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `Удалить ${state}.txt` }),
+      )
+
+      await waitFor(() =>
+        expect(screen.queryByText(new RegExp(`${state}\\.txt`))).not.toBeInTheDocument(),
+      )
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        "/api/materials",
+        expect.objectContaining({ method: "POST" }),
+      )
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        `/api/materials/file-${state}`,
+        expect.objectContaining({ method: "DELETE" }),
+      )
+    },
+  )
+
+  it("converts a dropped photo to a downscaled JPEG before upload", async () => {
+    const pipeline = installPhotoPipeline(4000, 3000)
+    await renderSessionApp()
+    const fetchMock = mockApiFetch()
+
+    const photo = new File(["png body"], "доска.png", { type: "image/png" })
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [photo] },
+    })
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/materials",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    )
+    const post = fetchMock.mock.calls.find(
+      ([input, init]) => String(input) === "/api/materials" && init?.method === "POST",
+    )
+    const init = post?.[1] as RequestInit
+    const body = init.body as File
+    expect(body.name).toBe("доска.jpg")
+    expect(body.type).toBe("image/jpeg")
+    expect(init.headers).toEqual(
+      expect.objectContaining({
+        "X-Filename": encodeURIComponent("доска.jpg"),
+      }),
+    )
+    expect(pipeline.createImageBitmapMock).toHaveBeenCalledWith(photo, {
+      imageOrientation: "from-image",
+    })
+    expect(pipeline.renderedCanvas?.width).toBe(1920)
+    expect(pipeline.renderedCanvas?.height).toBe(1440)
+    expect(pipeline.blobArgs).toEqual({ type: "image/jpeg", quality: 0.85 })
+  })
+
+  it("reports an unsupported material type before uploading", async () => {
+    await renderSessionApp()
+    const fetchMock = mockApiFetch()
+
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [new File(["data"], "archive.zip")] },
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /archive\.zip.*не поддерживается/i,
+    )
+    expect(
+      fetchMock.mock.calls.some(([, init]) => init?.method === "POST"),
+    ).toBe(false)
+  })
+
+  it("reports the ten file session limit", async () => {
+    await renderSessionApp()
+    const fetchMock = mockApiFetch()
+    const files = Array.from(
+      { length: 11 },
+      (_, index) => new File(["x"], `file-${index}.txt`),
+    )
+
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files },
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /не больше 10 файлов/i,
+    )
+    expect(
+      fetchMock.mock.calls.some(([, init]) => init?.method === "POST"),
+    ).toBe(false)
+  })
+
+  it("reports a material larger than 50 MB", async () => {
+    await renderSessionApp()
+    mockApiFetch()
+    const file = new File(["x"], "огромный.pdf", { type: "application/pdf" })
+    Object.defineProperty(file, "size", {
+      configurable: true,
+      value: 50 * 1024 * 1024 + 1,
+    })
+
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [file] },
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /огромный\.pdf.*50 МБ/,
+    )
+  })
+
+  it("reports the 150 MB session limit", async () => {
+    await renderSessionApp()
+    const bigMaterial = {
+      id: "big-material",
+      name: "курс.pdf",
+      size: 149 * 1024 * 1024,
+      kind: "slides",
+      mime: "application/pdf",
+      chars: 100,
+    }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ files: [bigMaterial] }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [new File(["first"], "первый.pdf")] },
+    })
+    expect(await screen.findByText(/курс\.pdf/)).toBeInTheDocument()
+
+    const second = new File(["second"], "второй.pdf", {
+      type: "application/pdf",
+    })
+    Object.defineProperty(second, "size", {
+      configurable: true,
+      value: 2 * 1024 * 1024,
+    })
+    fireEvent.change(screen.getByLabelText("Добавить файлы"), {
+      target: { files: [second] },
+    })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/150 МБ/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it("limits the context to 4000 characters and shows a counter", async () => {

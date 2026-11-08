@@ -40,9 +40,9 @@ from app.events import (
 from app.gemini_llm import SLIDES_PROMPT_HEADER
 from app.llm import LLMProvider
 from app.logging import configure_logging
+from app.materials import MAX_FILE_BYTES, MaterialError, MaterialFile, MaterialKind
 from app.pipeline import AudioPipeline, VADFactory
 from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
-from app.slides import MAX_FILE_BYTES, SlideError, SlideFile
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
 
@@ -54,15 +54,17 @@ class HealthResponse(BaseModel):
     version: str
 
 
-class SlideFileResponse(BaseModel):
+class MaterialFileResponse(BaseModel):
     id: str
     name: str
     size: int
+    kind: MaterialKind
+    mime: str
     chars: int
 
 
-class SlidesResponseModel(BaseModel):
-    files: list[SlideFileResponse]
+class MaterialsResponseModel(BaseModel):
+    files: list[MaterialFileResponse]
 
 
 class EventSink:
@@ -146,11 +148,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="Сессия не найдена.")
         return session
 
-    @app.post("/api/slides", response_model=SlidesResponseModel)
-    async def upload_slide(
+    @app.post("/api/materials", response_model=MaterialsResponseModel)
+    @app.post(
+        "/api/slides",
+        response_model=MaterialsResponseModel,
+        include_in_schema=False,
+    )
+    async def upload_material(
         request: Request,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> SlidesResponseModel:
+    ) -> MaterialsResponseModel:
         session = require_session(x_session_id)
         filename = unquote(request.headers.get("x-filename", ""))
         if not filename:
@@ -163,38 +170,50 @@ def create_app(
             data.extend(chunk)
 
         try:
-            stored = session.slides.add(filename, bytes(data))
-        except SlideError as exc:
+            stored = session.materials.add(filename, bytes(data))
+        except MaterialError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
         session_manager.touch(session.session_id)
         logger.info(
-            "slide upload session=%s file=%s size=%d chars=%d files=%d",
+            "material upload session=%s file=%s kind=%s mime=%s size=%d chars=%d files=%d",
             session.session_id,
             stored.name,
+            stored.kind,
+            stored.mime,
             stored.size,
             stored.chars,
-            len(session.slides.files),
+            len(session.materials.files),
         )
-        return _slides_payload(session.slides.files)
+        return _materials_payload(session.materials.files)
 
-    @app.get("/api/slides", response_model=SlidesResponseModel)
-    def list_slides(
+    @app.get("/api/materials", response_model=MaterialsResponseModel)
+    @app.get(
+        "/api/slides",
+        response_model=MaterialsResponseModel,
+        include_in_schema=False,
+    )
+    def list_materials(
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> SlidesResponseModel:
+    ) -> MaterialsResponseModel:
         session = require_session(x_session_id)
-        return _slides_payload(session.slides.files)
+        return _materials_payload(session.materials.files)
 
-    @app.delete("/api/slides/{file_id}", response_model=SlidesResponseModel)
-    def delete_slide(
+    @app.delete("/api/materials/{file_id}", response_model=MaterialsResponseModel)
+    @app.delete(
+        "/api/slides/{file_id}",
+        response_model=MaterialsResponseModel,
+        include_in_schema=False,
+    )
+    def delete_material(
         file_id: str,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> SlidesResponseModel:
+    ) -> MaterialsResponseModel:
         session = require_session(x_session_id)
-        if not session.slides.remove(file_id):
+        if not session.materials.remove(file_id):
             raise HTTPException(status_code=404, detail="Файл не найден.")
         session_manager.touch(session.session_id)
-        return _slides_payload(session.slides.files)
+        return _materials_payload(session.materials.files)
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -492,7 +511,7 @@ def create_app(
                         continue
 
                     lecture_context = session.context or ""
-                    slides_excerpt = session.slides.prompt_excerpt()
+                    slides_excerpt = session.materials.prompt_excerpt()
                     if slides_excerpt:
                         lecture_context = (
                             f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{slides_excerpt}"
@@ -698,13 +717,15 @@ def _error(*, code: ErrorCode, message: str, recoverable: bool) -> ErrorEvent:
     )
 
 
-def _slides_payload(files: Sequence[SlideFile]) -> SlidesResponseModel:
-    return SlidesResponseModel(
+def _materials_payload(files: Sequence[MaterialFile]) -> MaterialsResponseModel:
+    return MaterialsResponseModel(
         files=[
-            SlideFileResponse(
+            MaterialFileResponse(
                 id=file.file_id,
                 name=file.name,
                 size=file.size,
+                kind=file.kind,
+                mime=file.mime,
                 chars=file.chars,
             )
             for file in files
