@@ -211,6 +211,59 @@ describe("session UI with a fake SessionClient", () => {
     })
   })
 
+  it("updates the lecture context on the server while the session is ready", async () => {
+    const { client } = await renderSessionApp()
+
+    fireEvent.change(screen.getByLabelText("Контекст лекции"), {
+      target: { value: "  Тема: пределы функций  " },
+    })
+
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "session.context",
+      context: "Тема: пределы функций",
+    })
+  })
+
+  it("updates the lecture context on the server while recording is paused", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.click(screen.getByRole("button", { name: "Остановить" }))
+    act(() =>
+      client.emit({ type: "session.paused", sessionId: "session-example-1" }),
+    )
+
+    fireEvent.change(screen.getByLabelText("Контекст лекции"), {
+      target: { value: "Тема на паузе" },
+    })
+
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "session.context",
+      context: "Тема на паузе",
+    })
+  })
+
+  it("sends the context changed while disconnected before resuming the session", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() => client.setStatus("closed"))
+    const sentBeforeEdit = client.sentEvents.length
+    fireEvent.change(screen.getByLabelText("Контекст лекции"), {
+      target: { value: "Тема после обрыва" },
+    })
+
+    expect(client.sentEvents.slice(sentBeforeEdit)).toEqual([])
+
+    fireEvent.click(screen.getByRole("button", { name: "Подключиться снова" }))
+    act(() => client.setStatus("open"))
+
+    expect(client.sentEvents.slice(sentBeforeEdit)).toEqual([
+      { type: "session.context", context: "Тема после обрыва" },
+      { type: "session.resume", sessionId: "session-example-1" },
+    ])
+  })
+
   it("sends captured audio frames only while the session is active", async () => {
     const { client, capture } = await renderSessionApp()
 
@@ -275,6 +328,43 @@ describe("session UI with a fake SessionClient", () => {
     expect(client.sentEvents.some((event) => event.type === "session.start")).toBe(
       false,
     )
+  })
+
+  it("restores the lecture context with the saved session after reload", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-saved")
+    mockApiFetch()
+    const { client } = await renderSessionApp({ attach: false })
+
+    act(() => client.setStatus("open"))
+    act(() =>
+      client.emit(
+        sessionStarted({
+          sessionId: "session-saved",
+          context: "Тема из прошлой лекции",
+          restored: true,
+        }),
+      ),
+    )
+
+    expect(await screen.findByText("готова")).toBeInTheDocument()
+    expect(screen.getByLabelText("Контекст лекции")).toHaveValue(
+      "Тема из прошлой лекции",
+    )
+  })
+
+  it("does not resend an unchanged context before resuming recording", async () => {
+    const { client } = await renderSessionApp()
+
+    fireEvent.change(screen.getByLabelText("Контекст лекции"), {
+      target: { value: "Тема занятия" },
+    })
+    const sentBeforeStart = client.sentEvents.length
+
+    await clickStart()
+
+    expect(client.sentEvents.slice(sentBeforeStart)).toEqual([
+      { type: "session.resume", sessionId: "session-example-1" },
+    ])
   })
 
   it("starts a fresh session silently when the saved session is gone", async () => {

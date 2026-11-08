@@ -248,6 +248,7 @@ export function App({
   const sessionIdRef = useRef<string | null>(null)
   const storedSessionIdRef = useRef<string | null>(readStoredSessionId())
   const contextRef = useRef("")
+  const syncedContextRef = useRef("")
   const showRestoreHintRef = useRef(true)
   const desiredRecordingRef = useRef(false)
   const startingRef = useRef(false)
@@ -298,14 +299,35 @@ export function App({
     }
   }, [client])
 
+  const sendContextUpdate = useCallback(
+    (value: string) => {
+      const trimmed = value.trim()
+      if (
+        sessionIdRef.current === null ||
+        syncedContextRef.current === trimmed ||
+        client.getStatus() !== "open"
+      ) {
+        return
+      }
+      try {
+        client.send({ type: "session.context", context: trimmed })
+        syncedContextRef.current = trimmed
+      } catch {
+        // The next change, reconnect, or recording start retries the update.
+      }
+    },
+    [client],
+  )
+
   const attachSession = useCallback(() => {
     const stored = storedSessionIdRef.current
     if (stored !== null && stored !== "") {
+      sendContextUpdate(contextRef.current)
       client.send({ type: "session.resume", sessionId: stored })
       return
     }
     sendStart()
-  }, [client, sendStart])
+  }, [client, sendContextUpdate, sendStart])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -430,6 +452,7 @@ export function App({
           setResetConfirmOpen(false)
           setContext(event.context ?? "")
           contextRef.current = event.context ?? ""
+          syncedContextRef.current = event.context ?? ""
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
 
@@ -902,6 +925,7 @@ export function App({
       showRestoreHintRef.current = false
       updatePhase("connecting")
       try {
+        sendContextUpdate(contextRef.current)
         client.send({
           type: "session.resume",
           sessionId: storedSessionIdRef.current,
@@ -966,7 +990,10 @@ export function App({
   }
 
   function handleContextChange(event: ChangeEvent<HTMLTextAreaElement>) {
-    setContext(event.target.value.slice(0, MAX_CONTEXT_CHARS))
+    const value = event.target.value.slice(0, MAX_CONTEXT_CHARS)
+    setContext(value)
+    contextRef.current = value
+    sendContextUpdate(value)
   }
 
   const canStart =

@@ -39,6 +39,11 @@ export const sessionStopEventSchema = z.strictObject({
   type: z.literal("session.stop"),
 })
 
+export const sessionContextEventSchema = z.strictObject({
+  type: z.literal("session.context"),
+  context: z.string().max(MAX_CONTEXT_CHARS),
+})
+
 export const sessionStartedEventSchema = z.strictObject({
   type: z.literal("session.started"),
   sessionId: z.string().min(1),
@@ -105,6 +110,7 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   sessionResetEventSchema,
   answerRequestEventSchema,
   sessionStopEventSchema,
+  sessionContextEventSchema,
 ])
 
 export const serverEventSchema = z.discriminatedUnion("type", [
