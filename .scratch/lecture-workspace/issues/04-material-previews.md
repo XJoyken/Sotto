@@ -19,4 +19,4 @@
 ## Comments
 
 - 2026-11-08: Превью генерируются один раз при загрузке и живут в памяти сессии. Фото отдаются миниатюрой из сохранённых байтов, PDF, PPTX и DOCX конвертируются в PNG первой страницы через инъектируемый `PreviewConverter`; реальный конвертер запускает `soffice --headless` с временным файлом и удаляет его в `finally`, включая ошибки и таймаут. Если LibreOffice нет или конвертация упала, загрузка отвечает 200, а материал остаётся без превью. Добавлены `GET /api/materials/{id}/preview` и `/content` (с legacy-алиасами `/api/slides`), поле `has_preview` в списке и карточки с пометкой типа в правом верхнем углу; PDF открывается целиком кнопкой с content-эндпоинта. `deploy/README.md` дополнен `libreoffice-writer` и `libreoffice-impress` для Oracle и `brew install --cask libreoffice` для Mac. Проверки: 173 бэкенд-теста, 110 веб-тестов, lint, typecheck и build зелёные.
-
+- 2026-11-08 (live): LibreOffice установлен на Mac, превью PPTX вернуло `image/png` 41 050 байт, у фото доски тоже есть превью. Oracle-runbook дополнен пакетами Writer и Impress.
