@@ -178,6 +178,76 @@ npm run smoke:llm -- --question "Что такое машинное обучен
 The command streams the answer to stdout and prints time to first token, total time and character
 count. The log settings in `.env.example` will be wired up in a later ticket.
 
+## Running on Android via Cloudflare Tunnel
+
+Mobile browsers only expose the microphone in a secure context, so a plain `http://<lan-ip>:5173`
+address will not work. For a real lecture, expose the Vite dev server through an HTTPS tunnel:
+
+```bash
+# once
+brew install cloudflared
+
+# terminal 1
+npm run dev
+
+# terminal 2
+cloudflared tunnel --url http://localhost:5173
+```
+
+Open the printed `https://…trycloudflare.com` URL in Android Chrome. The browser talks to Vite
+only; Vite proxies both `/api` and `/ws` to the local API, so the tunnel does not need a second
+port. The free quick-tunnel URL is temporary and changes on every restart.
+
+For real transcription and answers, put `ASR_PROVIDER=groq`, `GROQ_API_KEY`,
+`LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in `.env` before starting `npm run dev`. Keep the
+laptop awake for the duration of the lecture.
+
+## Mobile browser behavior
+
+- The UI uses safe-area padding and `min-h-11` controls so it stays usable on Android Chrome; the
+  transcript and answer text wrap instead of scrolling horizontally.
+- During an active session the app requests the Screen Wake Lock API. If the browser denies it,
+  a warning is shown and the session continues; on HTTPS the lock is normally granted.
+- The lock is requested again when the tab becomes visible. Keep the tab active and the screen on:
+  Android Chrome can suspend microphone capture when the tab is hidden or the phone is locked.
+- If the tab becomes hidden or the phone is locked during a session, the app stops the microphone,
+  asks the server to finalize the session, and explains what happened. There is no background
+  recording.
+- A lost WebSocket shows “Соединение потеряно” and a “Начать заново” button. Reconnection is
+  deliberately manual; there is no silent reconnect or session recovery.
+- A session is limited to 4 hours. The server sends `session_limit` and `session.ended` when the
+  limit is reached, even if only audio frames are arriving. Idle sessions are swept after 2 hours;
+  both limits are covered by tests with a controlled clock.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| Microphone button fails or permission is denied | Open the page over HTTPS or `localhost`, allow microphone access in Chrome site settings, then reload. |
+| The phone opens the page but the microphone never starts | Do not use a plain LAN IP; use the Cloudflare Tunnel or another HTTPS endpoint. |
+| `ASR_PROVIDER=groq` or `LLM_PROVIDER=gemini` stops the API at startup | The error names the missing variable (`GROQ_API_KEY` or `GEMINI_API_KEY`). Add it to `.env` or the environment. |
+| `rate_limited` / `llm_failed` during a long lecture | Groq and Gemini free tiers have rate limits. The session keeps running; wait a little and ask again, or reduce concurrent users. |
+| Recording stops when the screen locks or the tab is hidden | Keep the tab active and the screen on. The Wake Lock warning appears when the browser cannot hold the screen. |
+| “Соединение потеряно” | The API or tunnel went away. Press “Начать заново”; automatic reconnect is out of scope for the skeleton. |
+| API status is unavailable | Make sure `npm run dev` is running and `/api/health` responds on port 8000. |
+
+## Walking skeleton Definition of Done
+
+- [x] `npm run dev` serves the web app and API and supports the full fake-provider flow
+  “microphone → transcript → answer”.
+- [ ] A real Groq + Gemini session on desktop Chrome and Android Chrome through an HTTPS tunnel
+  has been performed manually.
+- [ ] A 90-minute lecture has been run without crashes.
+- [x] Audio is not written to disk, and transcript text is not logged by default.
+- [x] All tests and CI checks are green.
+- [x] This README covers install, environment variables, run, tests, the Android tunnel and the
+  Groq/Gemini smoke commands.
+- [x] Per-chunk logs include ASR latency, and answer logs include time to first token and total
+  response time.
+
+The unchecked manual checks require real API keys, a phone and a live lecture; they are tracked
+in the walking-skeleton tickets.
+
 ## Repository structure
 
 ```text
