@@ -4,9 +4,9 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
-from app.llm import LLMError
+from app.llm import LLMError, LLMRateLimited, LLMUnavailable
 
 MAX_LECTURE_CONTEXT_CHARS = 4000
 DEFAULT_MODEL = "gemini-3.5-flash"
@@ -43,9 +43,11 @@ class GeminiLLM:
         api_key: str,
         model: str = DEFAULT_MODEL,
         timeout_seconds: float = 60.0,
+        thinking_budget: int | None = 0,
         client: Any | None = None,
     ) -> None:
         self.model = model
+        self.thinking_budget = thinking_budget
         self._owns_client = client is None
         if client is None:
             self._client: Any = genai.Client(
@@ -78,15 +80,36 @@ class GeminiLLM:
             stream = await self._client.aio.models.generate_content_stream(
                 model=self.model,
                 contents=build_prompt(question, lecture_context, transcript_excerpt),
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.3,
-                    thinking_config=types.ThinkingConfig(thinking_budget=0),
-                ),
+                config=self._generate_config(),
             )
             async for chunk in stream:
                 text = chunk.text
                 if text:
                     yield text
         except Exception as exc:
-            raise LLMError("Gemini answer request failed") from exc
+            raise _provider_error(exc) from exc
+
+    def _generate_config(self) -> types.GenerateContentConfig:
+        if self.thinking_budget is None:
+            return types.GenerateContentConfig(
+                system_instruction=SYSTEM_INSTRUCTION,
+                temperature=0.3,
+            )
+        return types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            temperature=0.3,
+            thinking_config=types.ThinkingConfig(thinking_budget=self.thinking_budget),
+        )
+
+
+def _provider_error(exc: Exception) -> LLMError:
+    if isinstance(exc, errors.ClientError) and getattr(exc, "code", None) == 429:
+        return LLMRateLimited("Gemini rate limit reached")
+    if isinstance(exc, errors.ServerError) or _is_transient_connection_error(exc):
+        return LLMUnavailable("Gemini is temporarily unavailable")
+    return LLMError("Gemini answer request failed")
+
+
+def _is_transient_connection_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    return isinstance(exc, TimeoutError) or "timeout" in name or "connect" in name

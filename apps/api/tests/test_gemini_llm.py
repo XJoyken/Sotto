@@ -9,7 +9,7 @@ import pytest
 from google.genai import errors
 
 from app.gemini_llm import SYSTEM_INSTRUCTION, GeminiLLM, build_prompt
-from app.llm import LLMError
+from app.llm import LLMError, LLMRateLimited, LLMUnavailable
 
 
 @dataclass
@@ -123,7 +123,7 @@ def test_system_instruction_requires_brief_answers_and_no_invented_slides() -> N
     assert "слайды" in SYSTEM_INSTRUCTION
 
 
-def test_rate_limit_error_is_wrapped_in_llm_error() -> None:
+def test_rate_limit_error_is_wrapped_in_rate_limited() -> None:
     models = FakeModels(
         error=errors.ClientError(
             429,
@@ -132,24 +132,48 @@ def test_rate_limit_error_is_wrapped_in_llm_error() -> None:
     )
     adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
 
-    with pytest.raises(LLMError):
+    with pytest.raises(LLMRateLimited):
         collect(adapter)
 
 
-def test_server_error_is_wrapped_in_llm_error() -> None:
+def test_server_error_is_wrapped_in_unavailable() -> None:
     models = FakeModels(error=errors.ServerError(503, {"error": {"code": 503, "message": "down"}}))
     adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
 
-    with pytest.raises(LLMError):
+    with pytest.raises(LLMUnavailable):
         collect(adapter)
 
 
-def test_timeout_is_wrapped_in_llm_error() -> None:
+def test_timeout_is_wrapped_in_unavailable() -> None:
     models = FakeModels(error=TimeoutError("timed out"))
     adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
 
-    with pytest.raises(LLMError):
+    with pytest.raises(LLMUnavailable):
         collect(adapter)
+
+
+def test_invalid_request_is_not_a_fallback_error() -> None:
+    models = FakeModels(
+        error=errors.ClientError(400, {"error": {"code": 400, "message": "bad model"}})
+    )
+    adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
+
+    with pytest.raises(LLMError) as error:
+        collect(adapter)
+
+    assert not isinstance(error.value, LLMRateLimited | LLMUnavailable)
+
+
+def test_thinking_config_can_be_disabled_for_models_that_reject_it() -> None:
+    models = FakeModels(chunks=[Chunk("ok")])
+    adapter = GeminiLLM(
+        api_key="test-key",
+        thinking_budget=None,
+        client=FakeClient(models=models),
+    )
+
+    assert collect(adapter) == ["ok"]
+    assert models.calls[0]["config"].thinking_config is None
 
 
 def test_owned_client_gets_api_key_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

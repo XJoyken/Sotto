@@ -31,7 +31,8 @@ from app.events import (
     TranscriptPartialEvent,
     server_event_adapter,
 )
-from app.llm import FakeLLM, LLMError
+from app.fallback import FallbackLLM
+from app.llm import FakeLLM, LLMError, LLMProvider, LLMRateLimited, LLMUnavailable
 from app.main import create_app
 
 
@@ -107,7 +108,7 @@ def receive_until_answer_done(socket: WebSocketTestSession) -> list[ServerEvent]
 def audio_session(
     *,
     asr: FakeASR | None = None,
-    llm: FakeLLM | None = None,
+    llm: LLMProvider | None = None,
     config: AudioConfig = TEST_AUDIO_CONFIG,
     context: str | None = None,
     vad: FakeVAD | None = None,
@@ -695,3 +696,44 @@ def test_short_tail_after_the_overlap_is_not_sent_to_asr() -> None:
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     assert len(asr.calls) == 1
     assert finals[0].text == "Основная фраза."
+
+
+def test_answer_uses_the_fallback_chain_when_the_primary_is_rate_limited() -> None:
+    primary = FakeLLM(error=LLMRateLimited("quota"))
+    fallback = FakeLLM(deltas=["Ответ ", "с резервной модели."])
+    chain = FallbackLLM([primary, fallback])
+
+    with audio_session(llm=chain) as (_, socket, _):
+        socket.send_json({"type": "answer.request", "question": "Вопрос"})
+        events = receive_until_answer_done(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    done = events[-1]
+    assert isinstance(done, AnswerDoneEvent)
+    assert done.text == "Ответ с резервной модели."
+    assert len(primary.calls) == 1
+    assert len(fallback.calls) == 1
+    assert chain.last_used_model == "fake-llm"
+
+
+def test_all_llm_models_failing_returns_llm_failed_and_keeps_the_session() -> None:
+    chain = FallbackLLM(
+        [
+            FakeLLM(error=LLMRateLimited("quota")),
+            FakeLLM(error=LLMUnavailable("down")),
+        ]
+    )
+
+    with audio_session(llm=chain) as (_, socket, _):
+        socket.send_json({"type": "answer.request", "question": "Вопрос"})
+        started = receive_event(socket)
+        error = receive_event(socket)
+        socket.send_json({"type": "session.stop"})
+        ended = receive_until_ended(socket)
+
+    assert isinstance(started, AnswerStartedEvent)
+    assert isinstance(error, ErrorEvent)
+    assert error.code == "llm_failed"
+    assert error.recoverable is True
+    assert isinstance(ended[-1], SessionEndedEvent)

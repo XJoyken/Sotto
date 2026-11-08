@@ -107,7 +107,8 @@ gitignored; only `.env.example` is committed.
 | `GROQ_TIMEOUT_SECONDS` | `60` | Timeout for one transcription request. |
 | `LLM_PROVIDER` | `fake` | `fake` for offline tests, `gemini` for real answers. |
 | `GEMINI_API_KEY` | — | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
-| `GEMINI_MODEL` | `gemini-3.5-flash` | Gemini model used for answers. |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Primary Gemini model used for answers. |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.6-flash,gemini-3.5-flash-lite` | Ordered fallback models for quota, 5xx and timeout errors. |
 | `GEMINI_TIMEOUT_SECONDS` | `60` | Timeout for one Gemini request. |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed for CORS and `/ws`. |
 | `LOG_LEVEL` | `INFO` | Root log level (`DEBUG`, `INFO`, `WARNING`, …). |
@@ -162,11 +163,14 @@ LLM_PROVIDER=gemini GEMINI_API_KEY=your-key npm run dev
 ```
 
 Selecting `LLM_PROVIDER=gemini` without `GEMINI_API_KEY` stops the API at startup with a message
-that names the missing variable. The adapter uses `gemini-3.5-flash` by default, disables Gemini
-thinking for a fast first token, streams `answer.delta` events without changing the WebSocket
-contract, and asks for a 3–6 sentence answer in the question language based first on the lecture
-context and transcript. Rate limits, timeouts and 5xx responses become recoverable `llm_failed`
-errors; the answer card keeps the partial text and offers a retry.
+that names the missing variable. The adapter uses an ordered chain:
+`gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite`. It switches before the first
+token on quota (`429`), 5xx and timeout errors; a `400/401/403/404` is reported as a configuration
+error instead of silently changing models. The first two models use thinking disabled for a fast
+first token; the lite model does not receive a thinking config because it rejects one. When every
+model fails, the existing recoverable `llm_failed` error is returned. The adapter streams
+`answer.delta` events without changing the WebSocket contract and asks for a 3–6 sentence answer
+in the question language based first on the lecture context and transcript.
 
 Answer logs include the time to the first token, total response time, character count, provider
 and model. The answer text is not logged.
