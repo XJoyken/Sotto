@@ -12,6 +12,7 @@ export interface SessionClient {
   connect(): void
   disconnect(): void
   send(event: ClientEvent): void
+  sendAudio(frame: ArrayBuffer): void
   getStatus(): ConnectionStatus
   onServerEvent(listener: (event: ServerEvent) => void): () => void
   onStatusChange(listener: (status: ConnectionStatus) => void): () => void
@@ -87,6 +88,13 @@ export class WebSocketSessionClient implements SessionClient {
       throw new Error("WebSocket is not connected")
     }
     this.socket.send(JSON.stringify(payload))
+  }
+
+  sendAudio(frame: ArrayBuffer): void {
+    if (this.socket === null || this.status !== "open") {
+      throw new Error("WebSocket is not connected")
+    }
+    this.socket.send(frame)
   }
 
   getStatus(): ConnectionStatus {

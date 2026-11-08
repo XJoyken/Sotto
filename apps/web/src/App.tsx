@@ -8,6 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
 import {
   WebSocketSessionClient,
@@ -27,8 +28,16 @@ type HealthState =
 
 type SessionPhase = "idle" | "connecting" | "active" | "stopping" | "ended"
 
+type TranscriptEntry = {
+  segmentId: string
+  text: string
+  startMs: number
+  endMs: number
+}
+
 type AppProps = {
   createSessionClient?: () => SessionClient
+  createAudioCapture?: () => AudioCapture
 }
 
 const connectionLabels: Record<ConnectionStatus, string> = {
@@ -53,22 +62,61 @@ const primaryButtonClass =
 const secondaryButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-lg border bg-background px-5 text-sm font-medium shadow-sm transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
 
-export function App({ createSessionClient = () => new WebSocketSessionClient() }: AppProps = {}) {
+const microphoneError =
+  "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
+
+function formatTimestamp(milliseconds: number): string {
+  const totalSeconds = Math.floor(milliseconds / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`
+}
+
+export function App({
+  createSessionClient = () => new WebSocketSessionClient(),
+  createAudioCapture = () => new MicrophoneAudioCapture(),
+}: AppProps = {}) {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" })
   const [client] = useState<SessionClient>(createSessionClient)
+  const [audioCapture] = useState<AudioCapture>(createAudioCapture)
   const [connection, setConnection] = useState<ConnectionStatus>(() => client.getStatus())
   const [phase, setPhase] = useState<SessionPhase>("idle")
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [context, setContext] = useState("")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
+  const captureRunningRef = useRef(false)
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
     setPhase(next)
   }, [])
+
+  const stopCapture = useCallback(() => {
+    if (!captureRunningRef.current) {
+      return
+    }
+    captureRunningRef.current = false
+    audioCapture.stop()
+  }, [audioCapture])
+
+  const handleAudioFrame = useCallback(
+    (frame: ArrayBuffer) => {
+      if (phaseRef.current !== "active" || client.getStatus() !== "open") {
+        return
+      }
+      try {
+        client.sendAudio(frame)
+      } catch {
+        // The socket may close between the status check and the send.
+      }
+    },
+    [client],
+  )
 
   const sendStart = useCallback(
     (pending: { context?: string }) => {
@@ -125,6 +173,7 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           phaseRef.current === "active" ||
           phaseRef.current === "stopping"
         ) {
+          stopCapture()
           updatePhase("idle")
           setSessionId(null)
           setErrorMessage("Соединение потеряно. Начните сессию заново.")
@@ -139,7 +188,26 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           updatePhase("active")
           setErrorMessage(null)
           break
+        case "transcript.partial":
+          setTranscript((previous) => {
+            const entry: TranscriptEntry = {
+              segmentId: event.segmentId,
+              text: event.text,
+              startMs: event.startMs,
+              endMs: event.endMs,
+            }
+            const existing = previous.findIndex(
+              (item) => item.segmentId === event.segmentId,
+            )
+            const next =
+              existing === -1
+                ? [...previous, entry]
+                : previous.map((item, index) => (index === existing ? entry : item))
+            return next.sort((left, right) => left.startMs - right.startMs)
+          })
+          break
         case "session.ended":
+          stopCapture()
           setSessionId(null)
           updatePhase("ended")
           break
@@ -154,13 +222,34 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
     return () => {
       unsubscribeStatus()
       unsubscribeEvents()
+      stopCapture()
       client.disconnect()
     }
-  }, [client, sendStart, updatePhase])
+  }, [client, sendStart, stopCapture, updatePhase])
 
-  function handleStart() {
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
+  }, [transcript])
+
+  async function handleStart() {
     setErrorMessage(null)
     updatePhase("connecting")
+
+    try {
+      await audioCapture.start(handleAudioFrame)
+      captureRunningRef.current = true
+    } catch {
+      captureRunningRef.current = false
+      updatePhase("idle")
+      setErrorMessage(microphoneError)
+      return
+    }
+
+    if (phaseRef.current !== "connecting") {
+      audioCapture.stop()
+      captureRunningRef.current = false
+      return
+    }
 
     const trimmedContext = context.trim()
     const pending = trimmedContext === "" ? {} : { context: trimmedContext }
@@ -178,6 +267,7 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
     if (phaseRef.current !== "active") {
       return
     }
+    stopCapture()
     updatePhase("stopping")
     client.send({ type: "session.stop" })
   }
@@ -199,8 +289,8 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           </p>
           <h1 className="text-3xl font-semibold tracking-tight">Ассистент на паре</h1>
           <p className="text-muted-foreground">
-            Сессия лекции уже работает через WebSocket. Стенограмма и ответы появятся в
-            следующих тикетах.
+            Слушайте лекцию — промежуточная стенограмма появится здесь. Ответы появятся в
+            следующем обновлении.
           </p>
         </header>
 
@@ -279,6 +369,38 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
                 </button>
               </div>
             )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Стенограмма</CardTitle>
+            <CardDescription>
+              Промежуточные фразы обновляются по мере распознавания речи.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div
+              data-testid="transcript"
+              aria-live="polite"
+              className="max-h-80 space-y-3 overflow-y-auto"
+            >
+              {transcript.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Пока тишина. Начните сессию и говорите.
+                </p>
+              ) : (
+                transcript.map((entry) => (
+                  <div key={entry.segmentId} className="space-y-1">
+                    <p className="text-xs font-medium tabular-nums text-muted-foreground">
+                      {formatTimestamp(entry.startMs)}
+                    </p>
+                    <p className="text-sm italic text-muted-foreground">{entry.text}</p>
+                  </div>
+                ))
+              )}
+              <div ref={transcriptEndRef} />
+            </div>
           </CardContent>
         </Card>
 
