@@ -160,6 +160,33 @@ def test_system_instruction_requires_answering_the_question_instead_of_summarizi
     assert "не пиши конспект" in SYSTEM_INSTRUCTION
 
 
+def test_system_instruction_forbids_refusals_and_requires_a_general_answer() -> None:
+    assert "не отказывайся" in SYSTEM_INSTRUCTION
+    assert "не хватает контекста" in SYSTEM_INSTRUCTION
+    assert "данных лекции не хватает" in SYSTEM_INSTRUCTION
+    assert "начни ответ" in SYSTEM_INSTRUCTION
+    assert "общий ответ" in SYSTEM_INSTRUCTION
+    assert "НЕТ ДАННЫХ ЛЕКЦИИ:" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_numbers_a_separate_answer_for_each_question() -> None:
+    assert "вопросов несколько" in SYSTEM_INSTRUCTION
+    assert "отдельным пунктом" in SYSTEM_INSTRUCTION
+    assert "пронумеруй" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_merges_duplicate_questions() -> None:
+    assert "Вопросы-дубли" in SYSTEM_INSTRUCTION
+    assert "объедини" in SYSTEM_INSTRUCTION
+    assert "относится к обоим" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_marks_missing_lecture_data_in_batches() -> None:
+    assert "в начале всего ответа" in SYSTEM_INSTRUCTION
+    assert "смешанной пачке" in SYSTEM_INSTRUCTION
+    assert "общие знания" in SYSTEM_INSTRUCTION
+
+
 def test_rate_limit_error_is_wrapped_in_rate_limited() -> None:
     models = FakeModels(
         error=errors.ClientError(
