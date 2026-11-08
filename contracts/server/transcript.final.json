@@ -1,0 +1,7 @@
+{
+  "type": "transcript.final",
+  "segmentId": "segment-example-1",
+  "text": "Пример финальной фразы.",
+  "startMs": 0,
+  "endMs": 2000
+}

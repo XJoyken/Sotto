@@ -1,0 +1,7 @@
+{
+  "type": "transcript.partial",
+  "segmentId": "segment-example-1",
+  "text": "Пример промежуточной фразы.",
+  "startMs": 0,
+  "endMs": 1500
+}

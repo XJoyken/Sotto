@@ -1,0 +1,5 @@
+{
+  "type": "session.ended",
+  "sessionId": "session-example-1",
+  "durationMs": 1500
+}
