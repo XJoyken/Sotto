@@ -160,11 +160,19 @@ def create_app(
             data.extend(chunk)
 
         try:
-            session.slides.add(filename, bytes(data))
+            stored = session.slides.add(filename, bytes(data))
         except SlideError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
         session_manager.touch(session.session_id)
+        logger.info(
+            "slide upload session=%s file=%s size=%d chars=%d files=%d",
+            session.session_id,
+            stored.name,
+            stored.size,
+            stored.chars,
+            len(session.slides.files),
+        )
         return _slides_payload(session.slides.files)
 
     @app.delete("/api/slides/{file_id}", response_model=SlidesResponseModel)
@@ -402,13 +410,14 @@ def create_app(
                     answer_id = uuid4().hex
                     logger.info(
                         "answer request session=%s answer=%s provider=%s model=%s "
-                        "question_chars=%d excerpt_chars=%d",
+                        "question_chars=%d excerpt_chars=%d slide_chars=%d",
                         session_id,
                         answer_id,
                         resolved_llm.provider_name,
                         resolved_llm.model,
                         len(question),
                         len(transcript_excerpt),
+                        len(slides_excerpt),
                     )
                     answer_task = asyncio.create_task(
                         run_answer(

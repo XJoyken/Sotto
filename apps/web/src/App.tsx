@@ -801,7 +801,7 @@ export function App({
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                PDF, PPTX, DOCX, TXT, MD · до 50 МБ · только в памяти сессии.
+                PDF, PPTX, DOCX, TXT, MD · до 50 МБ. Слайды действуют только в текущей сессии: после остановки загрузите их заново.
               </p>
 
               {slideError !== null && (

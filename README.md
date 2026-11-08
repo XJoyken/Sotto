@@ -398,7 +398,8 @@ same interface.
 - `DELETE /api/slides/{fileId}` removes a file.
 - Supported formats: PDF, PPTX, DOCX, TXT, MD; up to 50 MB per file, 5 files and 150 MB per session.
 - Text is parsed in memory, capped at 100k characters per file and 200k per session, and included
-  in the LLM prompt under “Слайды лекции”. Files never touch disk and disappear with the session.
+  in the LLM prompt under “Слайды лекции”. Files never touch disk and disappear with the session,
+  so upload them again after stopping or reconnecting.
 
 ## CI
 
