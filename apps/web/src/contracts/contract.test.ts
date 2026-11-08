@@ -9,6 +9,7 @@ const contractsDir = resolve(process.cwd(), "../../contracts")
 
 const expectedClientTypes = [
   "answer.request",
+  "session.context",
   "session.reset",
   "session.resume",
   "session.start",
@@ -82,6 +83,22 @@ describe("shared WebSocket contract fixtures", () => {
     expect(clientEventSchema.safeParse({ type: "session.resume" }).success).toBe(false)
     expect(
       clientEventSchema.safeParse({ type: "session.reset", unexpected: true }).success,
+    ).toBe(false)
+    expect(
+      clientEventSchema.safeParse({ type: "session.context" }).success,
+    ).toBe(false)
+    expect(
+      clientEventSchema.safeParse({
+        type: "session.context",
+        context: "x".repeat(4001),
+      }).success,
+    ).toBe(false)
+    expect(
+      clientEventSchema.safeParse({
+        type: "session.context",
+        context: "Тема",
+        unexpected: true,
+      }).success,
     ).toBe(false)
     expect(
       serverEventSchema.safeParse({

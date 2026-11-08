@@ -27,6 +27,7 @@ from app.events import (
     ErrorCode,
     ErrorEvent,
     ServerEvent,
+    SessionContextEvent,
     SessionEndedEvent,
     SessionPausedEvent,
     SessionResetEvent,
@@ -460,6 +461,17 @@ def create_app(
                             session_id=session.session_id,
                         )
                     )
+                elif isinstance(event, SessionContextEvent):
+                    if session_id is None:
+                        await sink.send(_not_started_error())
+                        continue
+                    session = session_manager.update_context(
+                        session_id, event.context or None
+                    )
+                    if session is None:
+                        session_id = None
+                        await sink.send(_not_started_error())
+                        continue
                 elif isinstance(event, SessionResetEvent):
                     if session_id is None:
                         await sink.send(_not_started_error())

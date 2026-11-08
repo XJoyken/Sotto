@@ -226,6 +226,7 @@ export function App({
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
   const [question, setQuestion] = useState("")
   const [answer, setAnswer] = useState<AnswerState | null>(null)
+  const [answerPreparing, setAnswerPreparing] = useState(false)
   const [lastAnswerRequest, setLastAnswerRequest] = useState<AnswerRequest | null>(null)
   const [copied, setCopied] = useState(false)
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
@@ -250,6 +251,7 @@ export function App({
   const sessionIdRef = useRef<string | null>(null)
   const storedSessionIdRef = useRef<string | null>(readStoredSessionId())
   const contextRef = useRef("")
+  const syncedContextRef = useRef("")
   const showRestoreHintRef = useRef(true)
   const desiredRecordingRef = useRef(false)
   const startingRef = useRef(false)
@@ -302,14 +304,35 @@ export function App({
     }
   }, [client])
 
+  const sendContextUpdate = useCallback(
+    (value: string) => {
+      const trimmed = value.trim()
+      if (
+        sessionIdRef.current === null ||
+        syncedContextRef.current === trimmed ||
+        client.getStatus() !== "open"
+      ) {
+        return
+      }
+      try {
+        client.send({ type: "session.context", context: trimmed })
+        syncedContextRef.current = trimmed
+      } catch {
+        // The next change, reconnect, or recording start retries the update.
+      }
+    },
+    [client],
+  )
+
   const attachSession = useCallback(() => {
     const stored = storedSessionIdRef.current
     if (stored !== null && stored !== "") {
+      sendContextUpdate(contextRef.current)
       client.send({ type: "session.resume", sessionId: stored })
       return
     }
     sendStart()
-  }, [client, sendStart])
+  }, [client, sendContextUpdate, sendStart])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -371,6 +394,7 @@ export function App({
     setRestoredStartedAt(null)
     setResetConfirmOpen(false)
     answerRequestInFlightRef.current = false
+    setAnswerPreparing(false)
     setAnswer(null)
     setLastAnswerRequest(null)
     updatePhase("connecting")
@@ -406,6 +430,7 @@ export function App({
           setWakeLockWarning(null)
           setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -434,7 +459,9 @@ export function App({
           setResetConfirmOpen(false)
           setContext(event.context ?? "")
           contextRef.current = event.context ?? ""
+          syncedContextRef.current = event.context ?? ""
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
 
           if (event.restored) {
             if (showRestoreHintRef.current) {
@@ -501,6 +528,7 @@ export function App({
             ) {
               lastAutoQuestionRef.current = { at: now }
               answerRequestInFlightRef.current = true
+              setAnswerPreparing(true)
               setLastAnswerRequest({ question: trimmed })
               setErrorMessage(null)
               setAnswer(null)
@@ -537,6 +565,7 @@ export function App({
           setMaterialFiles([])
           setMaterialError(null)
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -549,6 +578,7 @@ export function App({
           break
         case "answer.started":
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
           setAnswer({
             answerId: event.answerId,
             question: event.question,
@@ -567,6 +597,7 @@ export function App({
           break
         case "answer.done":
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
           setAnswer((previous) =>
             previous?.answerId === event.answerId
               ? { ...previous, text: event.text, status: "done" }
@@ -575,6 +606,7 @@ export function App({
           break
         case "error":
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
           if (event.code === "llm_failed") {
             setAnswer((previous) =>
               previous === null
@@ -687,21 +719,22 @@ export function App({
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
   }, [client, stopCapture, updatePhase, wakeLock])
 
-  function requestAnswer(useLastPhrase: boolean) {
-    if (!isSessionAlive(phaseRef.current)) {
+  function requestAnswer() {
+    if (
+      !isSessionAlive(phaseRef.current) ||
+      answerRequestInFlightRef.current ||
+      answerRef.current?.status === "streaming"
+    ) {
       return
     }
     const trimmed = question.trim()
-    if (!useLastPhrase && trimmed === "") {
-      return
-    }
-
-    const request: AnswerRequest = useLastPhrase ? {} : { question: trimmed }
+    const request: AnswerRequest = trimmed === "" ? {} : { question: trimmed }
     setLastAnswerRequest(request)
     setErrorMessage(null)
     setAnswer(null)
     setCopied(false)
     answerRequestInFlightRef.current = true
+    setAnswerPreparing(true)
     if (request.question === undefined) {
       client.send({ type: "answer.request" })
     } else {
@@ -710,13 +743,19 @@ export function App({
   }
 
   function retryAnswer() {
-    if (lastAnswerRequest === null || !isSessionAlive(phaseRef.current)) {
+    if (
+      lastAnswerRequest === null ||
+      !isSessionAlive(phaseRef.current) ||
+      answerRequestInFlightRef.current ||
+      answerRef.current?.status === "streaming"
+    ) {
       return
     }
     setErrorMessage(null)
     setAnswer(null)
     setCopied(false)
     answerRequestInFlightRef.current = true
+    setAnswerPreparing(true)
     if (lastAnswerRequest.question === undefined) {
       client.send({ type: "answer.request" })
     } else {
@@ -934,6 +973,7 @@ export function App({
       showRestoreHintRef.current = false
       updatePhase("connecting")
       try {
+        sendContextUpdate(contextRef.current)
         client.send({
           type: "session.resume",
           sessionId: storedSessionIdRef.current,
@@ -978,6 +1018,8 @@ export function App({
     setWakeLockWarning(null)
     setErrorMessage(null)
     setBrowserNotice(null)
+    answerRequestInFlightRef.current = false
+    setAnswerPreparing(false)
     updatePhase("connecting")
     if (sessionIdRef.current === null) {
       if (client.getStatus() === "open") {
@@ -996,7 +1038,10 @@ export function App({
   }
 
   function handleContextChange(event: ChangeEvent<HTMLTextAreaElement>) {
-    setContext(event.target.value.slice(0, MAX_CONTEXT_CHARS))
+    const value = event.target.value.slice(0, MAX_CONTEXT_CHARS)
+    setContext(value)
+    contextRef.current = value
+    sendContextUpdate(value)
   }
 
   const canStart =
@@ -1011,7 +1056,8 @@ export function App({
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
   const answerStreaming = answer?.status === "streaming"
-  const canAsk = sessionAlive && !answerStreaming
+  const answerBusy = answerPreparing || answerStreaming
+  const canAsk = sessionAlive && !answerBusy
   const recognitionLabel =
     phase === "active"
       ? microphone === "on"
@@ -1367,55 +1413,65 @@ export function App({
 
         <Card>
           <CardHeader>
-            <CardTitle>Ответ по лекции</CardTitle>
+            <CardTitle>Вопрос ассистенту</CardTitle>
             <CardDescription>
-              Введите вопрос или возьмите последнюю финальную фразу стенограммы.
+              Спросите по теме лекции: ассистент ответит, опираясь на стенограмму и
+              материалы.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <label className="flex items-start gap-2 text-sm">
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
               <input
                 type="checkbox"
                 checked={autoAnswerEnabled}
                 onChange={(event) => handleAutoAnswerChange(event.target.checked)}
-                className="mt-1 h-4 w-4 rounded border"
+                className="peer sr-only"
               />
-              <span>
-                <span className="font-medium">Авто-ответ на вопросы</span>
+              <span
+                aria-hidden="true"
+                className="relative mt-0.5 h-6 w-11 shrink-0 rounded-full border bg-background transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-[1.125rem] after:w-[1.125rem] after:rounded-full after:bg-muted-foreground after:shadow-sm after:transition-transform peer-checked:border-primary peer-checked:bg-primary peer-checked:after:translate-x-5 peer-checked:after:bg-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium">Авто-ответ на вопросы</span>
                 <span className="block text-xs text-muted-foreground">
-                  Автоматически отвечать, когда распознанная фраза похожа на вопрос.
+                  Ассистент отвечает сам, когда в финальной фразе звучит вопрос.
                 </span>
               </span>
             </label>
 
-            <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="space-y-2">
+              <label htmlFor="student-question" className="text-sm font-medium">
+                Задать свой вопрос
+              </label>
               <input
+                id="student-question"
                 type="text"
-                aria-label="Вопрос к лекции"
                 value={question}
                 onChange={(event) => setQuestion(event.target.value)}
                 disabled={!canAsk}
-                placeholder="Что непонятно в лекции?"
+                aria-describedby="question-hint"
+                placeholder="Например: что такое машинное обучение?"
                 className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => requestAnswer(false)}
-                  disabled={!canAsk || question.trim() === ""}
-                  className={primaryButtonClass}
-                >
-                  Ответить
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestAnswer(true)}
+                  onClick={requestAnswer}
                   disabled={!canAsk}
-                  className={secondaryButtonClass}
+                  className={`${primaryButtonClass} w-full sm:w-auto`}
                 >
-                  Ответить сейчас
+                  Спросить
                 </button>
+                {answerBusy && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    Готовлю ответ…
+                  </p>
+                )}
               </div>
+              <p id="question-hint" className="text-xs text-muted-foreground">
+                Если поле пустое, ассистент ответит по последним предложениям
+                стенограммы.
+              </p>
             </div>
 
             {answer === null ? (

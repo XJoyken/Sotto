@@ -16,6 +16,7 @@ EXPECTED_CLIENT_EVENT_TYPES = {
     "session.stop",
     "session.resume",
     "session.reset",
+    "session.context",
     "answer.request",
 }
 EXPECTED_SERVER_EVENT_TYPES = {
@@ -68,6 +69,8 @@ def test_server_fixtures_match_server_event_contract() -> None:
         {"type": "session.resume", "sessionId": ""},
         {"type": "session.resume"},
         {"type": "session.reset", "unexpected": True},
+        {"type": "session.context", "context": "x" * 4001},
+        {"type": "session.context"},
     ],
 )
 def test_client_contract_rejects_malformed_events(payload: dict[str, Any]) -> None:

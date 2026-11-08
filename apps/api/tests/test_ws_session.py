@@ -198,6 +198,64 @@ def test_disconnect_keeps_the_session_and_resume_returns_its_transcript() -> Non
     assert stored is not None
 
 
+def test_context_update_is_stored_and_used_in_answers() -> None:
+    clock = FakeClock()
+    llm = FakeLLM()
+    app = create_app(
+        clock=clock,
+        sweeper_interval_seconds=None,
+        llm_provider=llm,
+    )
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "session.start"})
+        started = receive_event(socket)
+        assert isinstance(started, SessionStartedEvent)
+        stored = app.state.session_manager.get(started.session_id)
+        assert stored is not None
+
+        clock.advance(timedelta(minutes=5))
+        socket.send_json(
+            {"type": "session.context", "context": "Тема: пределы функций"}
+        )
+
+        socket.send_json({"type": "answer.request", "question": "Что такое предел?"})
+        answer_events = receive_until_answer_done(socket)
+
+        assert stored.context == "Тема: пределы функций"
+        assert stored.last_activity_at == clock.now()
+
+    assert isinstance(answer_events[0], AnswerStartedEvent)
+    assert llm.calls[0].lecture_context == "Тема: пределы функций"
+
+
+def test_context_update_survives_resume() -> None:
+    clock = FakeClock()
+    app = create_app(clock=clock, sweeper_interval_seconds=None)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json({"type": "session.start"})
+            started = receive_event(socket)
+            assert isinstance(started, SessionStartedEvent)
+
+            socket.send_json({"type": "session.context", "context": "Новая тема"})
+            socket.send_json({"type": "session.stop"})
+            paused = receive_event(socket)
+            assert isinstance(paused, SessionPausedEvent)
+
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json(
+                {"type": "session.resume", "sessionId": started.session_id}
+            )
+            resumed = receive_event(socket)
+
+    assert isinstance(resumed, SessionStartedEvent)
+    assert resumed.session_id == started.session_id
+    assert resumed.context == "Новая тема"
+    assert resumed.restored is True
+
+
 def test_resume_of_an_unknown_session_returns_a_recoverable_error() -> None:
     app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
 
@@ -315,6 +373,13 @@ def test_invalid_json_unknown_type_and_oversized_context_keep_connection_open() 
         assert too_long.recoverable is True
         assert "4000" in too_long.message
 
+        socket.send_json({"type": "session.context", "context": "x" * 4001})
+        update_too_long = receive_event(socket)
+        assert isinstance(update_too_long, ErrorEvent)
+        assert update_too_long.code == "invalid_event"
+        assert update_too_long.recoverable is True
+        assert "4000" in update_too_long.message
+
         socket.send_json({"type": "session.start", "context": "x" * 4000})
         started = receive_event(socket)
         assert isinstance(started, SessionStartedEvent)
@@ -332,6 +397,7 @@ def test_client_events_before_start_return_error_without_closing_connection() ->
             {"type": "session.stop"},
             {"type": "session.reset"},
             {"type": "session.resume", "sessionId": "missing"},
+            {"type": "session.context", "context": "Тема"},
             {"type": "answer.request", "question": "?"},
         ):
             socket.send_json(event)
