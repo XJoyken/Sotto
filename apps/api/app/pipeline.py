@@ -6,9 +6,10 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from math import ceil
+from time import perf_counter
 from uuid import uuid4
 
-from app.asr import ASRProvider
+from app.asr import ASRError, ASRProvider, ASRRateLimited
 from app.audio import VAD, AudioConfig
 from app.events import (
     ErrorEvent,
@@ -82,12 +83,14 @@ class AudioPipeline:
     def __init__(
         self,
         *,
+        session_id: str,
         config: AudioConfig,
         vad_factory: VADFactory,
         asr: ASRProvider,
         context: str | None,
         send_event: SendEvent,
     ) -> None:
+        self._session_id = session_id
         self._config = config
         self._vad_factory = vad_factory
         self._vad: VAD | None = None
@@ -123,6 +126,7 @@ class AudioPipeline:
         self._silence_samples = 0
         self._last_speech_end_sample = 0
         self._chunks_emitted = 0
+        self._chunk_index = 0
 
     def start(self) -> None:
         self._ingest_task = asyncio.create_task(self._ingest_frames())
@@ -337,6 +341,9 @@ class AudioPipeline:
 
             chunk = item
             self._queued_chunks -= 1
+            self._chunk_index += 1
+            audio_seconds = len(chunk.audio) / 2 / self._config.sample_rate
+            started = perf_counter()
             try:
                 result = await self._asr.transcribe(
                     chunk.audio,
@@ -344,11 +351,56 @@ class AudioPipeline:
                     None,
                     self._prompt,
                 )
+            except ASRRateLimited:
+                logger.warning(
+                    "asr rate limited session=%s chunk=%d provider=%s model=%s "
+                    "audio_s=%.2f latency_ms=%.1f",
+                    self._session_id,
+                    self._chunk_index,
+                    self._asr.provider_name,
+                    self._asr.model,
+                    audio_seconds,
+                    (perf_counter() - started) * 1000,
+                )
+                await self._send_event(
+                    ErrorEvent(
+                        type="error",
+                        code="rate_limited",
+                        message="ASR временно ограничен по частоте запросов. Сессия продолжается.",
+                        recoverable=True,
+                    )
+                )
+                continue
+            except ASRError:
+                logger.exception(
+                    "asr failed session=%s chunk=%d provider=%s model=%s "
+                    "audio_s=%.2f latency_ms=%.1f",
+                    self._session_id,
+                    self._chunk_index,
+                    self._asr.provider_name,
+                    self._asr.model,
+                    audio_seconds,
+                    (perf_counter() - started) * 1000,
+                )
+                await self._send_event(
+                    ErrorEvent(
+                        type="error",
+                        code="asr_failed",
+                        message="Не удалось распознать фрагмент речи. Сессия продолжается.",
+                        recoverable=True,
+                    )
+                )
+                continue
             except Exception:
                 logger.exception(
-                    "ASR failed for segment=%s start_ms=%s",
-                    chunk.segment_id,
-                    chunk.start_ms,
+                    "asr raised an unexpected error session=%s chunk=%d "
+                    "provider=%s model=%s audio_s=%.2f latency_ms=%.1f",
+                    self._session_id,
+                    self._chunk_index,
+                    self._asr.provider_name,
+                    self._asr.model,
+                    audio_seconds,
+                    (perf_counter() - started) * 1000,
                 )
                 await self._send_event(
                     ErrorEvent(
@@ -360,7 +412,19 @@ class AudioPipeline:
                 )
                 continue
 
+            latency_ms = (perf_counter() - started) * 1000
             text = result.text.strip()
+            logger.info(
+                "asr chunk session=%s chunk=%d provider=%s model=%s audio_s=%.2f "
+                "latency_ms=%.1f chars=%d",
+                self._session_id,
+                self._chunk_index,
+                self._asr.provider_name,
+                self._asr.model,
+                audio_seconds,
+                latency_ms,
+                len(text),
+            )
             if not text:
                 continue
 

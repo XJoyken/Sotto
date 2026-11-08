@@ -19,6 +19,7 @@
     "typecheck:api": "uv run --directory apps/api mypy .",
     "test": "npm run test --workspace @sotto/web && npm run test:api",
     "test:api": "uv run --directory apps/api pytest",
+    "smoke:asr": "uv run --directory apps/api python scripts/groq_smoke.py",
     "build": "npm run build --workspace @sotto/web"
   },
   "devDependencies": {
