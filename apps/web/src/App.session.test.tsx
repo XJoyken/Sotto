@@ -21,6 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.localStorage.clear()
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     value: "visible",
@@ -635,6 +636,121 @@ describe("session UI with a fake SessionClient", () => {
     expect(
       screen.queryByRole("button", { name: "Прокрутить стенограмму вниз" }),
     ).not.toBeInTheDocument()
+  })
+
+  it("automatically asks a detected final question", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(client.sentEvents).toContainEqual({
+      type: "answer.request",
+      question: "Почему небо голубое?",
+    })
+  })
+
+  it("does not auto-ask for an ordinary final phrase", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-statement",
+        text: "Сегодня мы разберём машинное обучение.",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.some((event) => event.type === "answer.request"),
+    ).toBe(false)
+  })
+
+  it("persists the auto-answer toggle and respects it", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const toggle = screen.getByRole("checkbox", { name: /Авто-ответ на вопросы/ })
+    expect(toggle).toBeChecked()
+
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(window.localStorage.getItem("sotto:auto-answer")).toBe("false")
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q-off",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    expect(
+      client.sentEvents.some((event) => event.type === "answer.request"),
+    ).toBe(false)
+  })
+
+  it("deduplicates the same auto question within ten seconds", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000)
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    const emitQuestion = () =>
+      act(() =>
+        client.emit({
+          type: "transcript.final",
+          segmentId: "segment-q-repeat",
+          text: "Почему небо голубое?",
+          startMs: 1_000,
+          endMs: 2_000,
+        }),
+      )
+
+    emitQuestion()
+    emitQuestion()
+
+    expect(
+      client.sentEvents.filter((event) => event.type === "answer.request"),
+    ).toHaveLength(1)
+    now.mockRestore()
+  })
+
+  it("does not auto-answer while another answer is streaming", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "answer.started",
+        answerId: "answer-active",
+        question: "Ручной вопрос",
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q-active",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.some((event) => event.type === "answer.request"),
+    ).toBe(false)
   })
 
   it("stops the session, releases the microphone, and shows the ended status", async () => {

@@ -12,6 +12,11 @@ import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
 import {
+  AUTO_ANSWER_DEDUP_MS,
+  looksLikeQuestion,
+  normalizeQuestion,
+} from "@/lib/questionDetector"
+import {
   WebSocketSessionClient,
   type ConnectionStatus,
   type SessionClient,
@@ -143,12 +148,22 @@ export function App({
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
   const [transcriptAtBottom, setTranscriptAtBottom] = useState(true)
+  const [autoAnswerEnabled, setAutoAnswerEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem("sotto:auto-answer") !== "false"
+    } catch {
+      return true
+    }
+  })
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
   const captureRunningRef = useRef(false)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const answerEndRef = useRef<HTMLDivElement | null>(null)
+  const autoAnswerEnabledRef = useRef(autoAnswerEnabled)
+  const answerRef = useRef<AnswerState | null>(null)
+  const lastAutoQuestionRef = useRef<{ text: string; at: number } | null>(null)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
@@ -286,6 +301,28 @@ export function App({
               status: "final",
             }),
           )
+          {
+            const trimmed = event.text.trim()
+            const lastAuto = lastAutoQuestionRef.current
+            const normalized = normalizeQuestion(trimmed)
+            const now = Date.now()
+            if (
+              autoAnswerEnabledRef.current &&
+              phaseRef.current === "active" &&
+              answerRef.current?.status !== "streaming" &&
+              looksLikeQuestion(trimmed) &&
+              (lastAuto === null ||
+                lastAuto.text !== normalized ||
+                now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
+            ) {
+              lastAutoQuestionRef.current = { text: normalized, at: now }
+              setLastAnswerRequest({ question: trimmed })
+              setErrorMessage(null)
+              setAnswer(null)
+              setCopied(false)
+              client.send({ type: "answer.request", question: trimmed })
+            }
+          }
           break
         case "session.ended":
           stopCapture()
@@ -361,6 +398,14 @@ export function App({
       container.scrollTop = container.scrollHeight
     }
   }, [transcript, transcriptAtBottom])
+
+  useEffect(() => {
+    autoAnswerEnabledRef.current = autoAnswerEnabled
+  }, [autoAnswerEnabled])
+
+  useEffect(() => {
+    answerRef.current = answer
+  }, [answer])
 
   useEffect(() => {
     answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
@@ -469,6 +514,15 @@ export function App({
     const distanceToBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight
     setTranscriptAtBottom(distanceToBottom <= 24)
+  }
+
+  function handleAutoAnswerChange(enabled: boolean) {
+    setAutoAnswerEnabled(enabled)
+    try {
+      window.localStorage.setItem("sotto:auto-answer", enabled ? "true" : "false")
+    } catch {
+      // Private browsing or a storage quota error must not break control.
+    }
   }
 
   function scrollTranscriptToBottom() {
@@ -776,6 +830,21 @@ export function App({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={autoAnswerEnabled}
+                onChange={(event) => handleAutoAnswerChange(event.target.checked)}
+                className="mt-1 h-4 w-4 rounded border"
+              />
+              <span>
+                <span className="font-medium">Авто-ответ на вопросы</span>
+                <span className="block text-xs text-muted-foreground">
+                  Автоматически отвечать, когда распознанная фраза похожа на вопрос.
+                </span>
+              </span>
+            </label>
+
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
