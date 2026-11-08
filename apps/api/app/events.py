@@ -122,19 +122,5 @@ type ServerEvent = Annotated[
     Field(discriminator="type"),
 ]
 
-CLIENT_EVENT_TYPES: frozenset[str] = frozenset({"session.start", "answer.request", "session.stop"})
-SERVER_EVENT_TYPES: frozenset[str] = frozenset(
-    {
-        "session.started",
-        "transcript.partial",
-        "transcript.final",
-        "answer.started",
-        "answer.delta",
-        "answer.done",
-        "error",
-        "session.ended",
-    }
-)
-
 client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 server_event_adapter: TypeAdapter[ServerEvent] = TypeAdapter(ServerEvent)

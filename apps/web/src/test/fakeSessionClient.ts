@@ -4,6 +4,7 @@ import type { ConnectionStatus, SessionClient } from "@/lib/sessionClient"
 /** In-memory SessionClient used by UI tests; it never opens a socket. */
 export class FakeSessionClient implements SessionClient {
   readonly sentEvents: ClientEvent[] = []
+  readonly sentAudio: ArrayBuffer[] = []
   connectCalls = 0
   disconnectCalls = 0
 
@@ -23,6 +24,10 @@ export class FakeSessionClient implements SessionClient {
 
   send(event: ClientEvent): void {
     this.sentEvents.push(event)
+  }
+
+  sendAudio(frame: ArrayBuffer): void {
+    this.sentAudio.push(frame)
   }
 
   getStatus(): ConnectionStatus {

@@ -44,7 +44,7 @@
 | БД | SQLite (WAL) | — | Postgres позже |
 | Очереди/pub-sub | In-process `asyncio` | — | Redis позже |
 | Хостинг | Oracle Cloud Always Free ARM: 2 OCPU / 12 ГБ RAM | 1 500 OCPU-hours + 9 000 GB-hours/month | Локальный ПК + Cloudflare Tunnel |
-| HTTPS | Caddy + Let's Encrypt + DuckDNS | — | Cloudflare Tunnel |
+| HTTPS | Cloudflare Tunnel + Caddy на localhost, домен `sotto.xjoyken.dev` | — | Прямой Caddy + Let's Encrypt |
 | CI | GitHub Actions | 2 000 мин/мес для private | — |
 | Мониторинг | JSON-логи + Sentry free (опционально) | 5 000 ошибок/мес | — |
 | Auth | Анонимный device token + инвайт-код | — | Magic link через Resend free |
@@ -71,7 +71,10 @@
 [Телефон / ПК, браузер]
   │ getUserMedia → AudioWorklet → PCM16 16 кГц mono
   ▼ WebSocket (binary frames)
-[Caddy на Oracle Always Free]
+[Cloudflare Access + Tunnel: sotto.xjoyken.dev]
+  │ TLS, allowlist email OTP
+  ▼
+[Caddy на Oracle Always Free: статика + /api + /ws]
   │
   ▼
 [FastAPI]
@@ -185,7 +188,7 @@
 | Groq Whisper | 20 RPM / 2 000 RPD / 7 200 audio-sec/hour | 429, очередь, задержка | увеличить чанк, включить комнаты, локальный fallback |
 | Gemini Flash | ~1 500 RPD | 429, ответы не генерируются | кэш слайдов, лимит вопросов, OpenRouter/Ollama |
 | Oracle Always Free | 2 OCPU / 12 ГБ RAM | CPU/RAM в потолке | вынести ASR на Groq, уменьшить модели, локальный ПК |
-| DuckDNS / Let's Encrypt | бесплатно | DNS/сертификат | Cloudflare Tunnel |
+| Cloudflare Tunnel + Access | бесплатно | лимит Access-пользователей | прямой Caddy + Let's Encrypt |
 | GitHub Actions | 2 000 мин/мес | очередь CI | кэш, только нужные job'ы |
 
 ## 8. Как проверить спрос

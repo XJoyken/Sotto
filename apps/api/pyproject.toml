@@ -5,12 +5,17 @@ description = "Sotto API — walking skeleton"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.115",
+    "google-genai>=1.0",
+    "httpx>=0.27",
+    "numpy>=2.1",
+    "onnxruntime>=1.20",
+    "pydantic-settings>=2.6",
     "uvicorn[standard]>=0.32",
+    "websockets>=15",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.27",
     "mypy>=1.13",
     "pytest>=8.3",
     "ruff>=0.8",
@@ -32,3 +37,7 @@ addopts = "-q"
 python_version = "3.13"
 strict = true
 files = ["app", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true

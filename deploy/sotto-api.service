@@ -1,0 +1,21 @@
+[Unit]
+Description=Sotto API (FastAPI + Uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sotto
+Group=sotto
+WorkingDirectory=/opt/sotto/apps/api
+EnvironmentFile=/etc/sotto/sotto.env
+ExecStart=/usr/local/bin/uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/sotto
+
+[Install]
+WantedBy=multi-user.target

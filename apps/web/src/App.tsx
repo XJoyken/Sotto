@@ -8,12 +8,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
 import {
   WebSocketSessionClient,
   type ConnectionStatus,
   type SessionClient,
 } from "@/lib/sessionClient"
+import { BrowserWakeLockManager, type WakeLockManager } from "@/lib/wakeLock"
 
 type HealthResponse = {
   status: string
@@ -27,8 +29,32 @@ type HealthState =
 
 type SessionPhase = "idle" | "connecting" | "active" | "stopping" | "ended"
 
+type MicrophoneState = "off" | "requesting" | "on"
+
+type TranscriptEntry = {
+  segmentId: string
+  text: string
+  startMs: number
+  endMs: number
+  status: "partial" | "final"
+}
+
+type AnswerState = {
+  answerId: string
+  question: string
+  text: string
+  status: "streaming" | "done" | "error"
+  errorMessage: string | null
+}
+
+type AnswerRequest = {
+  question?: string
+}
+
 type AppProps = {
   createSessionClient?: () => SessionClient
+  createAudioCapture?: () => AudioCapture
+  createWakeLock?: () => WakeLockManager
 }
 
 const connectionLabels: Record<ConnectionStatus, string> = {
@@ -47,28 +73,108 @@ const phaseLabels: Record<SessionPhase, string> = {
   ended: "завершена",
 }
 
+const microphoneLabels: Record<MicrophoneState, string> = {
+  off: "выключен",
+  requesting: "запрашивается…",
+  on: "включён",
+}
+
 const primaryButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
 
 const secondaryButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-lg border bg-background px-5 text-sm font-medium shadow-sm transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
 
-export function App({ createSessionClient = () => new WebSocketSessionClient() }: AppProps = {}) {
+const microphoneError =
+  "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
+
+const wakeLockUnavailableMessage =
+  "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии — иначе запись остановится."
+
+const inactiveTabMessage =
+  "Вкладка стала неактивной — запись остановлена. Вернитесь на вкладку и нажмите «Остановить», затем начните новую сессию."
+
+function formatTimestamp(milliseconds: number): string {
+  const totalSeconds = Math.floor(milliseconds / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`
+}
+
+function upsertTranscriptEntry(
+  entries: TranscriptEntry[],
+  entry: TranscriptEntry,
+): TranscriptEntry[] {
+  const existing = entries.find((item) => item.segmentId === entry.segmentId)
+  if (entry.status === "partial" && existing?.status === "final") {
+    return entries
+  }
+
+  const next =
+    existing === undefined
+      ? [...entries, entry]
+      : entries.map((item) => (item.segmentId === entry.segmentId ? entry : item))
+
+  return next.sort((left, right) => left.startMs - right.startMs)
+}
+
+export function App({
+  createSessionClient = () => new WebSocketSessionClient(),
+  createAudioCapture = () => new MicrophoneAudioCapture(),
+  createWakeLock = () => new BrowserWakeLockManager(),
+}: AppProps = {}) {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" })
   const [client] = useState<SessionClient>(createSessionClient)
+  const [audioCapture] = useState<AudioCapture>(createAudioCapture)
+  const [wakeLock] = useState<WakeLockManager>(createWakeLock)
   const [connection, setConnection] = useState<ConnectionStatus>(() => client.getStatus())
   const [phase, setPhase] = useState<SessionPhase>("idle")
+  const [microphone, setMicrophone] = useState<MicrophoneState>("off")
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [context, setContext] = useState("")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
+  const [question, setQuestion] = useState("")
+  const [answer, setAnswer] = useState<AnswerState | null>(null)
+  const [lastAnswerRequest, setLastAnswerRequest] = useState<AnswerRequest | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
+  const [browserNotice, setBrowserNotice] = useState<string | null>(null)
+  const [connectionLost, setConnectionLost] = useState(false)
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
+  const captureRunningRef = useRef(false)
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null)
+  const answerEndRef = useRef<HTMLDivElement | null>(null)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
     setPhase(next)
   }, [])
+
+  const stopCapture = useCallback(() => {
+    if (!captureRunningRef.current) {
+      return
+    }
+    captureRunningRef.current = false
+    audioCapture.stop()
+    setMicrophone("off")
+  }, [audioCapture])
+
+  const handleAudioFrame = useCallback(
+    (frame: ArrayBuffer) => {
+      if (phaseRef.current !== "active" || client.getStatus() !== "open") {
+        return
+      }
+      try {
+        client.sendAudio(frame)
+      } catch {
+        // The socket may close between the status check and the send.
+      }
+    },
+    [client],
+  )
 
   const sendStart = useCallback(
     (pending: { context?: string }) => {
@@ -125,9 +231,22 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           phaseRef.current === "active" ||
           phaseRef.current === "stopping"
         ) {
+          stopCapture()
           updatePhase("idle")
           setSessionId(null)
-          setErrorMessage("Соединение потеряно. Начните сессию заново.")
+          setErrorMessage(null)
+          setConnectionLost(true)
+          setBrowserNotice(null)
+          setWakeLockWarning(null)
+          setAnswer((previous) =>
+            previous?.status === "streaming"
+              ? {
+                  ...previous,
+                  status: "error",
+                  errorMessage: "Соединение потеряно.",
+                }
+              : previous,
+          )
         }
       }
     })
@@ -138,13 +257,88 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           setSessionId(event.sessionId)
           updatePhase("active")
           setErrorMessage(null)
+          setConnectionLost(false)
+          setBrowserNotice(null)
+          setAnswer(null)
+          setLastAnswerRequest(null)
+          setCopied(false)
+          break
+        case "transcript.partial":
+          setTranscript((previous) =>
+            upsertTranscriptEntry(previous, {
+              segmentId: event.segmentId,
+              text: event.text,
+              startMs: event.startMs,
+              endMs: event.endMs,
+              status: "partial",
+            }),
+          )
+          break
+        case "transcript.final":
+          setTranscript((previous) =>
+            upsertTranscriptEntry(previous, {
+              segmentId: event.segmentId,
+              text: event.text,
+              startMs: event.startMs,
+              endMs: event.endMs,
+              status: "final",
+            }),
+          )
           break
         case "session.ended":
+          stopCapture()
           setSessionId(null)
           updatePhase("ended")
+          setWakeLockWarning(null)
+          setTranscript([])
+          setAnswer((previous) =>
+            previous?.status === "streaming"
+              ? {
+                  ...previous,
+                  status: "error",
+                  errorMessage: "Сессия завершена.",
+                }
+              : previous,
+          )
+          break
+        case "answer.started":
+          setAnswer({
+            answerId: event.answerId,
+            question: event.question,
+            text: "",
+            status: "streaming",
+            errorMessage: null,
+          })
+          setCopied(false)
+          break
+        case "answer.delta":
+          setAnswer((previous) =>
+            previous?.answerId === event.answerId
+              ? { ...previous, text: previous.text + event.text }
+              : previous,
+          )
+          break
+        case "answer.done":
+          setAnswer((previous) =>
+            previous?.answerId === event.answerId
+              ? { ...previous, text: event.text, status: "done" }
+              : previous,
+          )
           break
         case "error":
-          setErrorMessage(event.message)
+          if (event.code === "llm_failed") {
+            setAnswer((previous) =>
+              previous === null
+                ? previous
+                : {
+                    ...previous,
+                    status: "error",
+                    errorMessage: event.message,
+                  },
+            )
+          } else {
+            setErrorMessage(event.message)
+          }
           break
         default:
           break
@@ -154,13 +348,155 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
     return () => {
       unsubscribeStatus()
       unsubscribeEvents()
+      stopCapture()
       client.disconnect()
     }
-  }, [client, sendStart, updatePhase])
+  }, [client, sendStart, stopCapture, updatePhase])
 
-  function handleStart() {
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
+  }, [transcript])
+
+  useEffect(() => {
+    answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
+  }, [answer?.text])
+
+  useEffect(() => {
+    if (phase !== "active") {
+      wakeLock.release()
+      return
+    }
+
+    let cancelled = false
+    void wakeLock.request().then((granted) => {
+      if (!cancelled) {
+        setWakeLockWarning(granted ? null : wakeLockUnavailableMessage)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [phase, wakeLock])
+
+  useEffect(() => {
+    return () => {
+      wakeLock.release()
+    }
+  }, [wakeLock])
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === "hidden") {
+        if (phaseRef.current === "active") {
+          stopCapture()
+          setBrowserNotice(inactiveTabMessage)
+        }
+        return
+      }
+
+      if (phaseRef.current === "active") {
+        void wakeLock.request().then((granted) => {
+          setWakeLockWarning(granted ? null : wakeLockUnavailableMessage)
+        })
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
+  }, [client, stopCapture, updatePhase, wakeLock])
+
+  function requestAnswer(useLastPhrase: boolean) {
+    if (phaseRef.current !== "active") {
+      return
+    }
+    const trimmed = question.trim()
+    if (!useLastPhrase && trimmed === "") {
+      return
+    }
+
+    const request: AnswerRequest = useLastPhrase ? {} : { question: trimmed }
+    setLastAnswerRequest(request)
     setErrorMessage(null)
+    setAnswer(null)
+    setCopied(false)
+    if (request.question === undefined) {
+      client.send({ type: "answer.request" })
+    } else {
+      client.send({ type: "answer.request", question: request.question })
+    }
+  }
+
+  function retryAnswer() {
+    if (lastAnswerRequest === null || phaseRef.current !== "active") {
+      return
+    }
+    setErrorMessage(null)
+    setAnswer(null)
+    setCopied(false)
+    if (lastAnswerRequest.question === undefined) {
+      client.send({ type: "answer.request" })
+    } else {
+      client.send({ type: "answer.request", question: lastAnswerRequest.question })
+    }
+  }
+
+  async function handleCopyAnswer() {
+    if (answer === null || answer.text === "") {
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(answer.text)
+      setCopied(true)
+    } catch {
+      setErrorMessage("Не удалось скопировать ответ. Скопируйте текст вручную.")
+    }
+  }
+
+  function handleRestart() {
+    if (
+      phaseRef.current === "connecting" ||
+      phaseRef.current === "active" ||
+      phaseRef.current === "stopping"
+    ) {
+      return
+    }
+    setConnectionLost(false)
+    setErrorMessage(null)
+    setBrowserNotice(null)
+    setAnswer(null)
+    setTranscript([])
+    setSessionId(null)
+    updatePhase("idle")
+    client.disconnect()
+    void handleStart()
+  }
+
+  async function handleStart() {
+    setErrorMessage(null)
+    setConnectionLost(false)
+    setBrowserNotice(null)
+    setWakeLockWarning(null)
+    setMicrophone("requesting")
     updatePhase("connecting")
+
+    try {
+      await audioCapture.start(handleAudioFrame)
+      captureRunningRef.current = true
+      setMicrophone("on")
+    } catch {
+      captureRunningRef.current = false
+      setMicrophone("off")
+      updatePhase("idle")
+      setErrorMessage(microphoneError)
+      return
+    }
+
+    if (phaseRef.current !== "connecting") {
+      audioCapture.stop()
+      captureRunningRef.current = false
+      setMicrophone("off")
+      return
+    }
 
     const trimmedContext = context.trim()
     const pending = trimmedContext === "" ? {} : { context: trimmedContext }
@@ -178,7 +514,9 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
     if (phaseRef.current !== "active") {
       return
     }
+    stopCapture()
     updatePhase("stopping")
+    setWakeLockWarning(null)
     client.send({ type: "session.stop" })
   }
 
@@ -189,9 +527,19 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
   const canStart = phase === "idle" || phase === "ended"
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
+  const answerStreaming = answer?.status === "streaming"
+  const canAsk = phase === "active" && !answerStreaming
+  const recognitionLabel =
+    phase === "active"
+      ? microphone === "on"
+        ? "идёт распознавание"
+        : "приостановлено"
+      : phase === "stopping"
+        ? "завершается"
+        : "нет"
 
   return (
-    <main className="min-h-dvh bg-background px-4 py-10 sm:py-16">
+    <main className="safe-page min-h-dvh bg-background">
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
         <header className="space-y-2">
           <p className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">
@@ -199,8 +547,8 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           </p>
           <h1 className="text-3xl font-semibold tracking-tight">Ассистент на паре</h1>
           <p className="text-muted-foreground">
-            Сессия лекции уже работает через WebSocket. Стенограмма и ответы появятся в
-            следующих тикетах.
+            Слушайте лекцию — стенограмма появится здесь, а по вопросу можно получить
+            краткий ответ по материалам занятия.
           </p>
         </header>
 
@@ -208,7 +556,9 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
           <CardHeader>
             <CardTitle>Сессия</CardTitle>
             <CardDescription>
-              Контекст помогает ассистенту позже отвечать по теме лекции.
+              Контекст помогает ассистенту отвечать по теме лекции. Держите вкладку
+              активной и экран включённым: при сворачивании браузер останавливает
+              микрофон.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -231,7 +581,7 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
               </p>
             </div>
 
-            <div className="grid gap-2 text-sm sm:grid-cols-2">
+            <div className="grid gap-2 text-sm sm:grid-cols-3">
               <p>
                 Соединение:{" "}
                 <span className="font-medium">{connectionLabels[connection]}</span>
@@ -239,7 +589,52 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
               <p>
                 Сессия: <span className="font-medium">{phaseLabels[phase]}</span>
               </p>
+              <p>
+                Микрофон:{" "}
+                <span className="font-medium">{microphoneLabels[microphone]}</span>
+              </p>
+              <p className="sm:col-span-3">
+                Распознавание:{" "}
+                <span className="font-medium">{recognitionLabel}</span>
+              </p>
             </div>
+
+            {wakeLockWarning !== null && (
+              <p
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                {wakeLockWarning}
+              </p>
+            )}
+
+            {browserNotice !== null && (
+              <p
+                role="alert"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                {browserNotice}
+              </p>
+            )}
+
+            {connectionLost && (
+              <div
+                role="alert"
+                className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between"
+              >
+                <p>
+                  <span className="font-semibold">Соединение потеряно.</span>{" "}
+                  Автоматического переподключения нет.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className={primaryButtonClass}
+                >
+                  Начать заново
+                </button>
+              </div>
+            )}
 
             {sessionId !== null && (
               <p className="text-xs text-muted-foreground">ID сессии: {sessionId}</p>
@@ -252,7 +647,7 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
                 disabled={!canStart}
                 className={primaryButtonClass}
               >
-                Начать сессию
+                Слушать лекцию
               </button>
               <button
                 type="button"
@@ -277,6 +672,158 @@ export function App({ createSessionClient = () => new WebSocketSessionClient() }
                 >
                   Закрыть
                 </button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Стенограмма</CardTitle>
+            <CardDescription>
+              Промежуточные фразы обновляются по мере распознавания, финальные
+              появляются после паузы в речи.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div
+              data-testid="transcript"
+              aria-live="polite"
+              className="max-h-80 space-y-3 overflow-y-auto"
+            >
+              {transcript.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Пока тишина. Начните сессию и говорите.
+                </p>
+              ) : (
+                transcript.map((entry) => (
+                  <div
+                    key={entry.segmentId}
+                    data-testid={`transcript-entry-${entry.segmentId}`}
+                    data-status={entry.status}
+                    className="space-y-1"
+                  >
+                    <p className="text-xs font-medium tabular-nums text-muted-foreground">
+                      {formatTimestamp(entry.startMs)}
+                      {entry.status === "partial" && (
+                        <span className="ml-2 font-normal italic">распознаётся…</span>
+                      )}
+                    </p>
+                    <p
+                      className={
+                        entry.status === "final"
+                          ? "break-words text-sm text-foreground"
+                          : "break-words text-sm italic text-muted-foreground"
+                      }
+                    >
+                      {entry.text}
+                    </p>
+                  </div>
+                ))
+              )}
+              <div ref={transcriptEndRef} />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Ответ по лекции</CardTitle>
+            <CardDescription>
+              Введите вопрос или возьмите последнюю финальную фразу стенограммы.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                aria-label="Вопрос к лекции"
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+                disabled={phase !== "active"}
+                placeholder="Что непонятно в лекции?"
+                className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => requestAnswer(false)}
+                  disabled={!canAsk || question.trim() === ""}
+                  className={primaryButtonClass}
+                >
+                  Ответить
+                </button>
+                <button
+                  type="button"
+                  onClick={() => requestAnswer(true)}
+                  disabled={!canAsk}
+                  className={secondaryButtonClass}
+                >
+                  Ответить сейчас
+                </button>
+              </div>
+            </div>
+
+            {answer === null ? (
+              <p className="text-sm text-muted-foreground">Ответ появится здесь.</p>
+            ) : (
+              <div
+                data-testid="answer"
+                data-status={answer.status}
+                className="space-y-3 rounded-lg border bg-muted/30 px-4 py-3"
+              >
+                <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
+                <div aria-live="polite" className="space-y-1">
+                  <p className="whitespace-pre-wrap break-words text-sm text-foreground">
+                    {answer.text}
+                    {answer.status === "streaming" && (
+                      <span aria-hidden="true" className="ml-0.5 animate-pulse">
+                        ▍
+                      </span>
+                    )}
+                  </p>
+                  <div ref={answerEndRef} />
+                </div>
+
+                {answer.status === "error" && answer.errorMessage !== null && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                  >
+                    {answer.errorMessage}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAnswer()}
+                    disabled={answer.text === ""}
+                    className={secondaryButtonClass}
+                  >
+                    {copied ? "Скопировано" : "Копировать"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnswer(null)
+                      setCopied(false)
+                    }}
+                    className={secondaryButtonClass}
+                  >
+                    Закрыть
+                  </button>
+                  {answer.status === "error" && lastAnswerRequest !== null && (
+                    <button
+                      type="button"
+                      onClick={retryAnswer}
+                      disabled={phase !== "active"}
+                      className={primaryButtonClass}
+                    >
+                      Повторить
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </CardContent>

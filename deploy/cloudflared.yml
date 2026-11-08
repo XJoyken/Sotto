@@ -1,0 +1,10 @@
+# Example named-tunnel ingress for Cloudflare Tunnel.
+# Install at /etc/cloudflared/config.yml and replace the tunnel UUID and
+# credentials path with the values printed by `cloudflared tunnel create`.
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: sotto.xjoyken.dev
+    service: http://127.0.0.1:8080
+  - service: http_status:404
