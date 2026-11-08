@@ -41,7 +41,7 @@ async function renderActiveSession() {
   const client = new FakeSessionClient()
   const capture = new FakeAudioCapture()
   const wakeLock = new FakeWakeLock()
-  render(
+  const view = render(
     <App
       createSessionClient={() => client}
       createAudioCapture={() => capture}
@@ -59,7 +59,7 @@ async function renderActiveSession() {
     client.emit(sessionStarted({ sessionId: "session-example-1", restored: true })),
   )
   await screen.findByText("активна")
-  return { client, capture, wakeLock }
+  return { client, capture, wakeLock, unmount: view.unmount }
 }
 
 function emitTranscript(
@@ -98,7 +98,10 @@ function finishAnswer(client: FakeSessionClient) {
   )
 }
 
-function collectQuestions(client: FakeSessionClient, questions: string[]) {
+function collectQuestions(
+  client: FakeSessionClient,
+  questions: string[] = [],
+) {
   emitTranscript(client, "segment-auto", "Почему небо голубое?")
   startAnswer(client)
   questions.forEach((question, index) => {
@@ -208,7 +211,7 @@ describe("unanswered questions", () => {
 
     expect(answeredRequests(client).at(-1)).toEqual({
       type: "answer.request",
-      question: "Что такое обучение с учителем?",
+      question: numberInstruction(["Что такое обучение с учителем?"]),
     })
     expect(
       screen.getByRole("button", { name: "Неотвеченные вопросы (1)" }),
@@ -424,6 +427,58 @@ describe("unanswered questions", () => {
     expect(screen.queryByTestId("unanswered-questions")).not.toBeInTheDocument()
   })
 
+  it("sends the checked questions from the ask button and keeps the rest", async () => {
+    const { client } = await renderActiveSession()
+
+    collectQuestions(client, [
+      "Первый вопрос?",
+      "Второй вопрос?",
+      "Третий вопрос?",
+    ])
+    finishAnswer(client)
+
+    const list = unansweredList()
+    fireEvent.click(
+      within(list).getByRole("checkbox", {
+        name: "Выбрать вопрос: Третий вопрос?",
+      }),
+    )
+    fireEvent.click(
+      within(list).getByRole("checkbox", {
+        name: "Выбрать вопрос: Первый вопрос?",
+      }),
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+
+    expect(answeredRequests(client).at(-1)).toEqual({
+      type: "answer.request",
+      question: numberInstruction(["Первый вопрос?", "Третий вопрос?"]),
+    })
+    expect(
+      screen.getByRole("button", { name: "Неотвеченные вопросы (1)" }),
+    ).toBeInTheDocument()
+    expect(within(unansweredList()).getByText("Второй вопрос?")).toBeInTheDocument()
+    expect(
+      within(unansweredList()).queryByText("Третий вопрос?"),
+    ).not.toBeInTheDocument()
+  })
+
+  it("prefixes a single unanswered question with the numbering instruction", async () => {
+    const { client } = await renderActiveSession()
+
+    collectQuestions(client, ["Единственный вопрос?"])
+    finishAnswer(client)
+
+    fireEvent.click(screen.getByRole("button", { name: "Спросить" }))
+
+    expect(answeredRequests(client).at(-1)).toEqual({
+      type: "answer.request",
+      question: numberInstruction(["Единственный вопрос?"]),
+    })
+    expect(screen.queryByTestId("unanswered-questions")).not.toBeInTheDocument()
+  })
+
   it("falls back to the last two transcript sentences when the list is empty", async () => {
     const { client } = await renderActiveSession()
 
@@ -441,7 +496,7 @@ describe("unanswered questions", () => {
   it("does not duplicate a repeated unanswered question", async () => {
     const { client } = await renderActiveSession()
 
-    collectQuestions(client, [])
+    collectQuestions(client)
     emitTranscript(client, "segment-repeat-1", "Как работает нейронная сеть?")
     emitTranscript(client, "segment-repeat-2", "  как работает   нейронная сеть  ")
 
@@ -525,6 +580,53 @@ describe("unanswered questions", () => {
     )
 
     expect(screen.queryByTestId("unanswered-questions")).not.toBeInTheDocument()
+  })
+
+  it("clears unanswered questions when the session expires", async () => {
+    const { client } = await renderActiveSession()
+
+    collectQuestions(client, ["Как работает нейронная сеть?"])
+    expect(screen.getByTestId("unanswered-questions")).toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "error",
+        code: "session_not_found",
+        message: "Сессия не найдена или истекла. Начните новую.",
+        recoverable: true,
+      }),
+    )
+
+    expect(screen.queryByTestId("unanswered-questions")).not.toBeInTheDocument()
+    expect(client.sentEvents.at(-1)).toEqual({ type: "session.start" })
+  })
+
+  it("starts a reload with an empty unanswered list", async () => {
+    const { client, unmount } = await renderActiveSession()
+
+    collectQuestions(client, ["Как работает нейронная сеть?"])
+    expect(screen.getByTestId("unanswered-questions")).toBeInTheDocument()
+    unmount()
+
+    const reloadedClient = new FakeSessionClient()
+    render(
+      <App
+        createSessionClient={() => reloadedClient}
+        createAudioCapture={() => new FakeAudioCapture()}
+        createWakeLock={() => new FakeWakeLock()}
+      />,
+    )
+    await screen.findByText("работает")
+    act(() => reloadedClient.setStatus("open"))
+    act(() =>
+      reloadedClient.emit(
+        sessionStarted({ sessionId: "session-example-1", restored: true }),
+      ),
+    )
+    await screen.findByText("готова")
+
+    expect(screen.queryByTestId("unanswered-questions")).not.toBeInTheDocument()
+    expect(answeredRequests(reloadedClient)).toEqual([])
   })
 
   it("keeps replayed question phrases out of the list and shows live ones", async () => {
