@@ -6,8 +6,8 @@ from collections.abc import AsyncIterator, Sequence
 
 import pytest
 
-from app.fallback import FallbackLLM
-from app.llm import LLMError, LLMUnavailable
+from app.fallback import FallbackLLM, FallbackStream
+from app.llm import LLMError, LLMRateLimited, LLMUnavailable
 
 
 class ScriptedLLM:
@@ -46,16 +46,15 @@ class ScriptedLLM:
         self.closed = True
 
 
-def collect(chain: FallbackLLM) -> list[str]:
-    async def scenario() -> list[str]:
-        return [
-            delta
-            async for delta in chain.stream_answer(
-                question="?",
-                lecture_context="",
-                transcript_excerpt="",
-            )
-        ]
+def collect(chain: FallbackLLM) -> tuple[list[str], FallbackStream]:
+    async def scenario() -> tuple[list[str], FallbackStream]:
+        stream = chain.stream_answer(
+            question="?",
+            lecture_context="",
+            transcript_excerpt="",
+        )
+        deltas = [delta async for delta in stream]
+        return deltas, stream
 
     return asyncio.run(scenario())
 
@@ -65,23 +64,27 @@ def test_primary_success_does_not_call_the_fallback() -> None:
     fallback = ScriptedLLM("fallback", deltas=["Лишний."])
     chain = FallbackLLM([primary, fallback])
 
-    assert collect(chain) == ["Ответ."]
+    deltas, stream = collect(chain)
+
+    assert deltas == ["Ответ."]
     assert primary.calls == 1
     assert fallback.calls == 0
-    assert chain.last_used_model == "primary"
+    assert stream.model_used == "primary"
+    assert stream.fallback_count == 0
 
 
 def test_rate_limit_falls_back_to_the_next_model() -> None:
-    from app.llm import LLMRateLimited
-
     primary = ScriptedLLM("primary", error=LLMRateLimited("quota"))
     fallback = ScriptedLLM("fallback", deltas=["Ответ ", "с fallback."])
     chain = FallbackLLM([primary, fallback])
 
-    assert collect(chain) == ["Ответ ", "с fallback."]
+    deltas, stream = collect(chain)
+
+    assert deltas == ["Ответ ", "с fallback."]
     assert primary.calls == 1
     assert fallback.calls == 1
-    assert chain.last_used_model == "fallback"
+    assert stream.model_used == "fallback"
+    assert stream.fallback_count == 1
 
 
 def test_unavailable_falls_back_to_the_next_model() -> None:
@@ -89,8 +92,11 @@ def test_unavailable_falls_back_to_the_next_model() -> None:
     fallback = ScriptedLLM("fallback", deltas=["ok"])
     chain = FallbackLLM([primary, fallback])
 
-    assert collect(chain) == ["ok"]
+    deltas, stream = collect(chain)
+
+    assert deltas == ["ok"]
     assert fallback.calls == 1
+    assert stream.fallback_count == 1
 
 
 def test_generic_error_does_not_fall_back() -> None:
@@ -120,16 +126,16 @@ def test_failure_after_the_first_delta_is_not_restarted() -> None:
             transcript_excerpt="",
         )
         assert await anext(stream) == "Частичный "
+        assert stream.model_used == "primary"
         with pytest.raises(LLMError, match="first token"):
             await anext(stream)
+        assert stream.fallback_count == 0
 
     asyncio.run(scenario())
     assert fallback.calls == 0
 
 
 def test_all_providers_failing_raises_the_last_error() -> None:
-    from app.llm import LLMRateLimited
-
     first = ScriptedLLM("first", error=LLMRateLimited("quota"))
     second = ScriptedLLM("second", error=LLMUnavailable("down"))
     chain = FallbackLLM([first, second])
@@ -139,16 +145,17 @@ def test_all_providers_failing_raises_the_last_error() -> None:
 
 
 def test_fallback_order_is_preserved() -> None:
-    from app.llm import LLMRateLimited
-
     first = ScriptedLLM("first", error=LLMRateLimited("quota"))
     second = ScriptedLLM("second", error=LLMUnavailable("down"))
     third = ScriptedLLM("third", deltas=["ok"])
     chain = FallbackLLM([first, second, third])
 
-    assert collect(chain) == ["ok"]
+    deltas, stream = collect(chain)
+
+    assert deltas == ["ok"]
     assert [first.calls, second.calls, third.calls] == [1, 1, 1]
-    assert chain.last_used_model == "third"
+    assert stream.model_used == "third"
+    assert stream.fallback_count == 2
 
 
 def test_aclose_closes_every_provider() -> None:
@@ -170,15 +177,14 @@ def test_empty_provider_list_is_rejected() -> None:
 def test_fallback_logs_the_reason_and_selected_model(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from app.llm import LLMRateLimited
-
     primary = ScriptedLLM("primary", error=LLMRateLimited("quota"))
     fallback = ScriptedLLM("fallback", deltas=["ok"])
     chain = FallbackLLM([primary, fallback])
 
     with caplog.at_level(logging.INFO, logger="app.fallback"):
-        assert collect(chain) == ["ok"]
+        deltas, _ = collect(chain)
 
+    assert deltas == ["ok"]
     messages = [record.getMessage() for record in caplog.records]
     assert any("reason=LLMRateLimited" in message for message in messages)
     assert any("model=fallback" in message for message in messages)

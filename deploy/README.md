@@ -130,7 +130,7 @@ sudo systemctl status caddy
 curl -I http://127.0.0.1:8080
 ```
 
-The Caddy listener is intentionally `:8080`; Cloudflare Tunnel reaches it over localhost.
+The Caddy listener is intentionally `127.0.0.1:8080`; Cloudflare Tunnel reaches it over localhost.
 
 ## 8. Cloudflare Tunnel
 
@@ -173,9 +173,10 @@ In Cloudflare Zero Trust → Access → Applications:
 2. Add an allow policy with the pilot email addresses.
 3. Use the built-in one-time PIN (email OTP) identity provider.
 4. Keep the application session duration reasonable (for example 24 hours).
+5. For automation, create Access → Service Auth → Service Token and add a `Service Auth` policy
+   that includes that token; otherwise the token is authenticated but not authorized.
 
-For an automated same-origin smoke test, create Access → Service Auth → Service Token and use
-`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` with the public smoke command.
+Use `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` with the public smoke command.
 
 ## 10. Firewall
 
@@ -203,11 +204,13 @@ Then:
 
 ```bash
 cd /opt/sotto
-BRANCH=feat/production-deploy sudo -u sotto ./deploy/deploy.sh
+sudo -u sotto ./deploy/deploy.sh feat/production-deploy
 ```
 
-The script fetches the branch, installs locked dependencies, rebuilds the SPA, restarts the API,
-reloads Caddy and checks the local health endpoint. Secrets are never printed.
+The script accepts the branch as its first argument (or `BRANCH`), installs locked dependencies,
+rebuilds the SPA, restarts the API and checks the local health endpoint. Caddy is only reloaded
+when `RELOAD_CADDY=1` is set; copy a changed Caddyfile to `/etc/caddy/Caddyfile` first. Secrets
+are never printed.
 
 ## 12. Rollback
 

@@ -22,3 +22,4 @@
 - Ошибки HTTP/WebSocket/URL дают понятный ненулевой exit code; секреты не печатаются.
 - Чистые helpers URL/заголовков покрыты тестами; локальный успешный прогон: health 2 мс, WebSocket round-trip 2 мс.
 - README и `deploy/README.md` обновлены командой и ссылкой на ручной чеклист.
+- 2026-11-08 (review fixes): smoke больше не следует за Access-редиректом, поэтому при отсутствии service token показывает подсказку, а не «non-JSON content». В runbook добавлено, что service token должен быть разрешён отдельной `Service Auth` policy. README ссылается на ручной чеклист.

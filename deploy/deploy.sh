@@ -4,7 +4,7 @@
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/sotto}"
-BRANCH="${BRANCH:-main}"
+BRANCH="${BRANCH:-${1:-main}}"
 SUDO="${SUDO:-sudo}"
 
 cd "$APP_DIR"
@@ -21,8 +21,10 @@ npm run build
 )
 
 "$SUDO" systemctl restart sotto-api
-"$SUDO" caddy validate --config /etc/caddy/Caddyfile
-"$SUDO" systemctl reload caddy
+if [ "${RELOAD_CADDY:-0}" = "1" ]; then
+	"$SUDO" caddy validate --config /etc/caddy/Caddyfile
+	"$SUDO" systemctl reload caddy
+fi
 
 curl --fail --silent --show-error http://127.0.0.1:8000/api/health
 echo

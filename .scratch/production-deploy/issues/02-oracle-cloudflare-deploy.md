@@ -23,3 +23,4 @@
 - systemd unit читает `/etc/sotto/sotto.env`, запускает Uvicorn на `127.0.0.1:8000`, перезапускается после падения и использует базовое ограничение привилегий.
 - Runbook покрывает Oracle VM, пакеты, пользователя `sotto`, сборку, env, Caddy, named tunnel, Cloudflare Access, firewall, обновление, rollback, PC fallback и troubleshooting.
 - `deploy.sh` не содержит секретов; `bash -n deploy/deploy.sh` проходит. Проверка `caddy validate` и `systemd-analyze` выполняется на сервере, потому что локально Caddy/systemd нет.
+- 2026-11-08 (review fixes): Caddy слушает именно `127.0.0.1:8080`; cloudflared ходит на `127.0.0.1`, а не на localhost. `deploy.sh` принимает ветку аргументом/через `BRANCH` и больше не перезагружает Caddy на каждом деплое — только при `RELOAD_CADDY=1`. Runbook обновлён.

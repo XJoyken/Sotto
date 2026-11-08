@@ -98,7 +98,11 @@ def main() -> int:
             os.environ.get("CF_ACCESS_CLIENT_ID"),
             os.environ.get("CF_ACCESS_CLIENT_SECRET"),
         )
-        with httpx.Client(headers=headers, timeout=args.timeout, follow_redirects=True) as client:
+        with httpx.Client(
+            headers=headers,
+            timeout=args.timeout,
+            follow_redirects=False,
+        ) as client:
             check_health(client, args.base_url)
         check_websocket(args.base_url, headers, args.timeout)
     except (RuntimeError, ValueError, OSError, TimeoutError, WebSocketException) as exc:

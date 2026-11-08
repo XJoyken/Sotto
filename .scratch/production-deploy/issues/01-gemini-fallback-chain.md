@@ -25,3 +25,4 @@
 - Конфиг: `GEMINI_MODEL=gemini-3.8-flash`, `GEMINI_FALLBACK_MODELS=gemini-3.6-flash,gemini-3.5-flash-lite`; список парсится, дедуплицируется и может быть пустым.
 - Логи: `llm fallback ... reason=...`, `llm model selected ... model=...`, финальный `answer stream ... model=<фактическая модель>`; текст ответа не пишется.
 - Живая проверка: 3.8 упал в `LLMUnavailable`, цепочка переключилась на 3.6, ответ 506 символов. Юнит- и WebSocket-тесты покрывают успех, 429, 5xx/timeout, ошибку после первой дельты, полный отказ и порядок моделей.
+- 2026-11-08 (review fixes): метаданные выбранной модели и число fallback теперь живут в per-answer `FallbackStream`, а не в общем адаптере — параллельные сессии больше не перезаписывают модель друг друга. Финальный лог содержит `model=<фактическая>` и `fallbacks=N`. Расширена классификация transport-ошибок (`ReadError`, `RemoteProtocolError`, `WriteError`, connect/timeout). `DEFAULT_MODEL` синхронизирован с 3.8.

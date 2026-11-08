@@ -6,5 +6,5 @@ credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
 
 ingress:
   - hostname: sotto.xjoyken.dev
-    service: http://localhost:8080
+    service: http://127.0.0.1:8080
   - service: http_status:404

@@ -390,12 +390,13 @@ async def _stream_llm_answer(
     started = perf_counter()
     first_token_ms: float | None = None
     parts: list[str] = []
+    stream = provider.stream_answer(
+        question=question,
+        lecture_context=lecture_context,
+        transcript_excerpt=transcript_excerpt,
+    )
     try:
-        async for delta in provider.stream_answer(
-            question=question,
-            lecture_context=lecture_context,
-            transcript_excerpt=transcript_excerpt,
-        ):
+        async for delta in stream:
             if not delta:
                 continue
             if first_token_ms is None:
@@ -409,14 +410,15 @@ async def _stream_llm_answer(
                 )
             )
     except Exception:
-        used_model = getattr(provider, "last_used_model", None) or provider.model
+        used_model, fallbacks = _stream_metadata(stream, provider)
         logger.exception(
-            "llm failed session=%s answer=%s provider=%s model=%s "
+            "llm failed session=%s answer=%s provider=%s model=%s fallbacks=%d "
             "first_token_ms=%.1f total_ms=%.1f chars=%d",
             session_id,
             answer_id,
             provider.provider_name,
             used_model,
+            fallbacks,
             first_token_ms if first_token_ms is not None else -1.0,
             (perf_counter() - started) * 1000,
             sum(len(part) for part in parts),
@@ -431,14 +433,15 @@ async def _stream_llm_answer(
         return
 
     text = "".join(parts)
-    used_model = getattr(provider, "last_used_model", None) or provider.model
+    used_model, fallbacks = _stream_metadata(stream, provider)
     logger.info(
-        "answer stream session=%s answer=%s provider=%s model=%s "
+        "answer stream session=%s answer=%s provider=%s model=%s fallbacks=%d "
         "first_token_ms=%.1f total_ms=%.1f chars=%d",
         session_id,
         answer_id,
         provider.provider_name,
         used_model,
+        fallbacks,
         first_token_ms if first_token_ms is not None else -1.0,
         (perf_counter() - started) * 1000,
         len(text),
@@ -450,6 +453,12 @@ async def _stream_llm_answer(
             text=text,
         )
     )
+
+
+def _stream_metadata(stream: object, provider: LLMProvider) -> tuple[str, int]:
+    model = getattr(stream, "model_used", None) or provider.model
+    fallbacks = getattr(stream, "fallback_count", 0)
+    return str(model), int(fallbacks)
 
 
 async def _handle_audio_frame(

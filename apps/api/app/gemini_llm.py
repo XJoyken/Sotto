@@ -9,7 +9,7 @@ from google.genai import errors, types
 from app.llm import LLMError, LLMRateLimited, LLMUnavailable
 
 MAX_LECTURE_CONTEXT_CHARS = 4000
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
 
 SYSTEM_INSTRUCTION = (
     "Ты — ассистент на лекции. Отвечай кратко, в 3–6 предложениях, на языке вопроса. "
@@ -112,4 +112,13 @@ def _provider_error(exc: Exception) -> LLMError:
 
 def _is_transient_connection_error(exc: Exception) -> bool:
     name = type(exc).__name__.lower()
-    return isinstance(exc, TimeoutError) or "timeout" in name or "connect" in name
+    transient_markers = (
+        "timeout",
+        "connect",
+        "network",
+        "readerror",
+        "writeerror",
+        "remoteprotocol",
+        "transport",
+    )
+    return isinstance(exc, TimeoutError) or any(marker in name for marker in transient_markers)

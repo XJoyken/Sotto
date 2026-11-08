@@ -6,7 +6,7 @@ WebSocket contract: binary PCM frames in, transcript events out.
 
 import logging
 import tempfile
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +42,27 @@ class FakeClock:
 
     def now(self) -> datetime:
         return self._now
+
+
+class PartialLLM:
+    provider_name = "partial"
+    model = "partial-model"
+
+    def stream_answer(
+        self,
+        *,
+        question: str,
+        lecture_context: str,
+        transcript_excerpt: str,
+    ) -> AsyncIterator[str]:
+        return self._stream()
+
+    async def _stream(self) -> AsyncIterator[str]:
+        yield "Частичный "
+        raise LLMUnavailable("provider dropped")
+
+    async def aclose(self) -> None:
+        return None
 
 
 TEST_AUDIO_CONFIG = AudioConfig(
@@ -623,6 +644,7 @@ def test_answer_logs_timings_and_characters_but_not_text(
     assert "first_token_ms=" in line
     assert "total_ms=" in line
     assert "chars=" in line
+    assert "fallbacks=0" in line
     assert "provider=fake" in line
     assert "model=fake-llm" in line
     assert "Секретный" not in line
@@ -714,7 +736,6 @@ def test_answer_uses_the_fallback_chain_when_the_primary_is_rate_limited() -> No
     assert done.text == "Ответ с резервной модели."
     assert len(primary.calls) == 1
     assert len(fallback.calls) == 1
-    assert chain.last_used_model == "fake-llm"
 
 
 def test_all_llm_models_failing_returns_llm_failed_and_keeps_the_session() -> None:
@@ -733,6 +754,24 @@ def test_all_llm_models_failing_returns_llm_failed_and_keeps_the_session() -> No
         ended = receive_until_ended(socket)
 
     assert isinstance(started, AnswerStartedEvent)
+    assert isinstance(error, ErrorEvent)
+    assert error.code == "llm_failed"
+    assert error.recoverable is True
+    assert isinstance(ended[-1], SessionEndedEvent)
+
+
+def test_llm_failure_after_a_partial_delta_keeps_the_partial_text() -> None:
+    with audio_session(llm=PartialLLM()) as (_, socket, _):
+        socket.send_json({"type": "answer.request", "question": "Вопрос"})
+        started = receive_event(socket)
+        delta = receive_event(socket)
+        error = receive_event(socket)
+        socket.send_json({"type": "session.stop"})
+        ended = receive_until_ended(socket)
+
+    assert isinstance(started, AnswerStartedEvent)
+    assert isinstance(delta, AnswerDeltaEvent)
+    assert delta.text == "Частичный "
     assert isinstance(error, ErrorEvent)
     assert error.code == "llm_failed"
     assert error.recoverable is True

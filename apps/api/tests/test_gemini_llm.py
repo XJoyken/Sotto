@@ -192,3 +192,14 @@ def test_owned_client_gets_api_key_and_timeout(monkeypatch: pytest.MonkeyPatch) 
     assert captured["http_options"].timeout == 12_500
     asyncio.run(adapter.aclose())
     assert adapter._client.aio.closed is True  # noqa: SLF001 - closing owned resources
+
+
+def test_transport_read_error_is_wrapped_in_unavailable() -> None:
+    class ReadError(Exception):
+        pass
+
+    models = FakeModels(error=ReadError("connection reset"))
+    adapter = GeminiLLM(api_key="test-key", client=FakeClient(models=models))
+
+    with pytest.raises(LLMUnavailable):
+        collect(adapter)

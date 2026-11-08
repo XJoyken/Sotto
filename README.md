@@ -74,8 +74,11 @@ After deployment, check the public path from the repository root:
 npm run smoke:public -- --base-url https://sotto.xjoyken.dev
 ```
 
-With Cloudflare Access enabled, create a service token and pass
-`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` in the environment.
+With Cloudflare Access enabled, create a service token, add a Service Auth policy for it, and
+pass `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` in the environment.
+
+The full manual deployment and browser checklist is in
+[`.scratch/production-deploy/spec.md`](./.scratch/production-deploy/spec.md#manual-verification).
 
 ## Root commands
 
@@ -293,15 +296,17 @@ in the walking-skeleton tickets.
 │   │   │   ├── audio.py      AudioConfig, Silero VAD and fake VAD
 │   │   │   ├── config.py     Environment settings and provider selection
 │   │   │   ├── events.py     Pydantic event contract
+│   │   │   ├── fallback.py   Ordered Gemini fallback stream
 │   │   │   ├── gemini_llm.py Real Gemini answer adapter
 │   │   │   ├── groq_asr.py   Real Groq Whisper adapter
 │   │   │   ├── llm.py        LLM protocol and deterministic fake
 │   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
+│   │   │   ├── smoke.py      Public smoke URL/header helpers
 │   │   │   ├── transcript.py Final transcript store and 10-minute excerpt
 │   │   │   └── main.py       App factory, /api/health, /ws endpoint
-│   │   ├── scripts/          Groq ASR smoke command
-│   │   ├── tests/            pytest suite (health, contract, WebSocket, audio, ASR)
+│   │   ├── scripts/          Groq, Gemini and public deployment smoke commands
+│   │   ├── tests/            pytest suite (health, contract, WebSocket, audio, ASR, LLM, smoke)
 │   │   ├── pyproject.toml    Dependencies, Ruff, mypy, pytest config
 │   │   └── .python-version   Pins Python 3.13 for uv
 │   └── web/                  Vite + React + TypeScript app
