@@ -24,6 +24,7 @@ class AudioConfig:
     pre_roll_ms: int = 300
     hangover_ms: int = 300
     min_speech_ms: int = 250
+    segment_pause_ms: int = 1200
     chunk_ms: int = 9000
     overlap_ms: int = 1000
 
@@ -38,6 +39,8 @@ class AudioConfig:
             raise ValueError("overlap_ms must be smaller than chunk_ms")
         if self.min_speech_ms < 0 or self.pre_roll_ms < 0 or self.hangover_ms < 0:
             raise ValueError("Audio durations must not be negative")
+        if self.segment_pause_ms < 0:
+            raise ValueError("segment_pause_ms must not be negative")
 
     @property
     def window_samples(self) -> int:

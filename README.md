@@ -52,9 +52,10 @@ browser talks to a single origin (no CORS or mixed content). The home page reque
 `/api/health` and shows the API status and version returned by the real endpoint. The session
 card asks for microphone permission, opens `/ws`, starts an in-memory lecture session, sends the
 optional lecture context, and streams 16 kHz mono PCM16 frames while the session is active.
-Silero VAD drops silence, the server chunks speech, and the fake ASR provider returns
-`transcript.partial` events that appear in the transcript card. Stopping either process stops
-both (`concurrently --kill-others`).
+Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the fake ASR provider
+returns `transcript.partial` events that appear in the transcript card. A pause of 1.2 s or more
+finalizes the phrase into `transcript.final`; repeated words at chunk boundaries are removed.
+Stopping either process stops both (`concurrently --kill-others`).
 
 ## Root commands
 

@@ -33,6 +33,7 @@ type TranscriptEntry = {
   text: string
   startMs: number
   endMs: number
+  status: "partial" | "final"
 }
 
 type AppProps = {
@@ -70,6 +71,23 @@ function formatTimestamp(milliseconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
+}
+
+function upsertTranscriptEntry(
+  entries: TranscriptEntry[],
+  entry: TranscriptEntry,
+): TranscriptEntry[] {
+  const existing = entries.find((item) => item.segmentId === entry.segmentId)
+  if (entry.status === "partial" && existing?.status === "final") {
+    return entries
+  }
+
+  const next =
+    existing === undefined
+      ? [...entries, entry]
+      : entries.map((item) => (item.segmentId === entry.segmentId ? entry : item))
+
+  return next.sort((left, right) => left.startMs - right.startMs)
 }
 
 export function App({
@@ -189,22 +207,26 @@ export function App({
           setErrorMessage(null)
           break
         case "transcript.partial":
-          setTranscript((previous) => {
-            const entry: TranscriptEntry = {
+          setTranscript((previous) =>
+            upsertTranscriptEntry(previous, {
               segmentId: event.segmentId,
               text: event.text,
               startMs: event.startMs,
               endMs: event.endMs,
-            }
-            const existing = previous.findIndex(
-              (item) => item.segmentId === event.segmentId,
-            )
-            const next =
-              existing === -1
-                ? [...previous, entry]
-                : previous.map((item, index) => (index === existing ? entry : item))
-            return next.sort((left, right) => left.startMs - right.startMs)
-          })
+              status: "partial",
+            }),
+          )
+          break
+        case "transcript.final":
+          setTranscript((previous) =>
+            upsertTranscriptEntry(previous, {
+              segmentId: event.segmentId,
+              text: event.text,
+              startMs: event.startMs,
+              endMs: event.endMs,
+              status: "final",
+            }),
+          )
           break
         case "session.ended":
           stopCapture()
@@ -376,7 +398,8 @@ export function App({
           <CardHeader>
             <CardTitle>Стенограмма</CardTitle>
             <CardDescription>
-              Промежуточные фразы обновляются по мере распознавания речи.
+              Промежуточные фразы обновляются по мере распознавания, финальные
+              появляются после паузы в речи.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -391,11 +414,27 @@ export function App({
                 </p>
               ) : (
                 transcript.map((entry) => (
-                  <div key={entry.segmentId} className="space-y-1">
+                  <div
+                    key={entry.segmentId}
+                    data-testid={`transcript-entry-${entry.segmentId}`}
+                    data-status={entry.status}
+                    className="space-y-1"
+                  >
                     <p className="text-xs font-medium tabular-nums text-muted-foreground">
                       {formatTimestamp(entry.startMs)}
+                      {entry.status === "partial" && (
+                        <span className="ml-2 font-normal italic">распознаётся…</span>
+                      )}
                     </p>
-                    <p className="text-sm italic text-muted-foreground">{entry.text}</p>
+                    <p
+                      className={
+                        entry.status === "final"
+                          ? "text-sm text-foreground"
+                          : "text-sm italic text-muted-foreground"
+                      }
+                    >
+                      {entry.text}
+                    </p>
                   </div>
                 ))
               )}

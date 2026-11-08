@@ -10,12 +10,19 @@ from uuid import uuid4
 
 from app.asr import ASRProvider
 from app.audio import VAD, AudioConfig
-from app.events import ErrorEvent, ServerEvent, TranscriptPartialEvent
+from app.events import (
+    ErrorEvent,
+    ServerEvent,
+    TranscriptFinalEvent,
+    TranscriptPartialEvent,
+)
 
 logger = logging.getLogger(__name__)
 
 ASR_PROMPT_MAX_CHARS = 800
 ASR_QUEUE_MAX_CHUNKS = 2
+MAX_OVERLAP_WORDS = 12
+_WORD_STRIP_CHARS = ".,!?;:—–-\"'«»()[]{}…"
 
 SendEvent = Callable[[ServerEvent], Awaitable[None]]
 VADFactory = Callable[[], VAD]
@@ -28,6 +35,45 @@ class SpeechChunk:
     audio: bytes
     start_ms: int
     end_ms: int
+
+
+@dataclass(frozen=True)
+class SegmentFinalize:
+    """Marks the end of continuous speech after a long enough pause."""
+
+    segment_id: str
+    start_ms: int
+    end_ms: int
+
+
+type PipelineItem = SpeechChunk | SegmentFinalize | None
+
+
+def _normalize_tokens(tokens: list[str]) -> list[str]:
+    return [token.lower().strip(_WORD_STRIP_CHARS) for token in tokens]
+
+
+def merge_overlapping_text(previous: str, new: str) -> str:
+    """Remove the words repeated between two overlapping ASR chunks.
+
+    The longest suffix of ``previous`` that matches a prefix of ``new`` is
+    removed from ``new``. Words are compared case-insensitively and without
+    leading/trailing punctuation. If nothing matches, ``new`` is returned as is,
+    so no words are lost.
+    """
+
+    previous = previous.strip()
+    new = new.strip()
+    if not previous or not new:
+        return new
+
+    previous_tokens = previous.split()
+    new_tokens = new.split()
+    limit = min(len(previous_tokens), len(new_tokens), MAX_OVERLAP_WORDS)
+    for size in range(limit, 0, -1):
+        if _normalize_tokens(previous_tokens[-size:]) == _normalize_tokens(new_tokens[:size]):
+            return " ".join(new_tokens[size:])
+    return new
 
 
 class AudioPipeline:
@@ -50,9 +96,8 @@ class AudioPipeline:
         self._send_event = send_event
 
         self._frames: asyncio.Queue[bytes | None] = asyncio.Queue()
-        self._chunks: asyncio.Queue[SpeechChunk | None] = asyncio.Queue(
-            maxsize=ASR_QUEUE_MAX_CHUNKS
-        )
+        self._items: asyncio.Queue[PipelineItem] = asyncio.Queue()
+        self._queued_chunks = 0
         self._ingest_task: asyncio.Task[None] | None = None
         self._asr_task: asyncio.Task[None] | None = None
         self._stopped = False
@@ -61,6 +106,7 @@ class AudioPipeline:
             ceil(config.pre_roll_ms / config.vad_window_ms) if config.pre_roll_ms else 0
         )
         self._hangover_samples = config.ms_to_samples(config.hangover_ms)
+        self._segment_pause_samples = config.ms_to_samples(config.segment_pause_ms)
         self._min_speech_samples = config.ms_to_samples(config.min_speech_ms)
         self._chunk_samples = config.ms_to_samples(config.chunk_ms)
         self._overlap_samples = config.ms_to_samples(config.overlap_ms)
@@ -74,8 +120,8 @@ class AudioPipeline:
         self._segment_id = ""
         self._segment_start_sample = 0
         self._speech_samples = 0
+        self._silence_samples = 0
         self._last_speech_end_sample = 0
-        self._hangover_windows = 0
         self._chunks_emitted = 0
 
     def start(self) -> None:
@@ -124,7 +170,7 @@ class AudioPipeline:
                 self._process_window(window)
 
         self._finish_segment()
-        self._enqueue_chunk(None)
+        self._enqueue_item(None)
 
     def _process_window(self, window: bytes) -> None:
         window_start = self._stream_samples
@@ -143,17 +189,13 @@ class AudioPipeline:
         if speech:
             self._speech_samples += self._config.window_samples
             self._last_speech_end_sample = window_end
-            self._hangover_windows = 0
+            self._silence_samples = 0
         else:
-            self._hangover_windows += 1
+            self._silence_samples += self._config.window_samples
 
         self._emit_ready_chunks()
 
-        if (
-            not speech
-            and self._hangover_samples >= 0
-            and self._hangover_windows * self._config.window_samples >= self._hangover_samples
-        ):
+        if self._silence_samples >= self._segment_pause_samples:
             self._finish_segment()
 
     def _begin_segment(self, window: bytes, window_start: int, window_end: int) -> None:
@@ -170,8 +212,8 @@ class AudioPipeline:
         self._pre_roll.clear()
         self._segment_start_sample = self._pending_start_sample
         self._speech_samples = self._config.window_samples
+        self._silence_samples = 0
         self._last_speech_end_sample = window_end
-        self._hangover_windows = 0
         self._chunks_emitted = 0
         self._emit_ready_chunks()
 
@@ -180,7 +222,7 @@ class AudioPipeline:
             chunk_audio = bytes(self._pending[: self._chunk_samples * 2])
             start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
             end_sample = self._pending_start_sample + self._chunk_samples
-            self._enqueue_chunk(
+            self._enqueue_item(
                 SpeechChunk(
                     segment_id=self._segment_id,
                     segment_start_ms=self._segment_start_sample * 1000 // self._config.sample_rate,
@@ -198,7 +240,12 @@ class AudioPipeline:
         if not self._speaking:
             return
 
-        trim_bytes = (self._last_speech_end_sample - self._pending_start_sample) * 2
+        pending_end_sample = self._pending_start_sample + len(self._pending) // 2
+        trim_end_sample = min(
+            self._last_speech_end_sample + self._hangover_samples,
+            pending_end_sample,
+        )
+        trim_bytes = (trim_end_sample - self._pending_start_sample) * 2
         if 0 < trim_bytes < len(self._pending):
             del self._pending[trim_bytes:]
 
@@ -212,7 +259,7 @@ class AudioPipeline:
             if should_flush:
                 start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
                 end_sample = self._pending_start_sample + len(self._pending) // 2
-                self._enqueue_chunk(
+                self._enqueue_item(
                     SpeechChunk(
                         segment_id=self._segment_id,
                         segment_start_ms=(
@@ -223,34 +270,73 @@ class AudioPipeline:
                         end_ms=end_sample * 1000 // self._config.sample_rate,
                     )
                 )
+            self._enqueue_item(
+                SegmentFinalize(
+                    segment_id=self._segment_id,
+                    start_ms=self._segment_start_sample * 1000 // self._config.sample_rate,
+                    end_ms=self._last_speech_end_sample * 1000 // self._config.sample_rate,
+                )
+            )
 
         self._speaking = False
         self._pending = bytearray()
         self._pending_start_sample = 0
         self._speech_samples = 0
+        self._silence_samples = 0
         self._last_speech_end_sample = 0
-        self._hangover_windows = 0
         self._chunks_emitted = 0
         self._pre_roll.clear()
 
-    def _enqueue_chunk(self, chunk: SpeechChunk | None) -> None:
-        while self._chunks.full():
-            dropped = self._chunks.get_nowait()
-            if dropped is not None:
+    def _enqueue_item(self, item: PipelineItem) -> None:
+        if isinstance(item, SpeechChunk):
+            if self._queued_chunks >= ASR_QUEUE_MAX_CHUNKS:
+                self._drop_oldest_chunk()
+            self._queued_chunks += 1
+        self._items.put_nowait(item)
+
+    def _drop_oldest_chunk(self) -> None:
+        """Drop the oldest chunk, keeping control markers (finalize/sentinel) intact."""
+        buffered: list[PipelineItem] = []
+        while not self._items.empty():
+            buffered.append(self._items.get_nowait())
+
+        for index, candidate in enumerate(buffered):
+            if isinstance(candidate, SpeechChunk):
                 logger.warning(
                     "asr queue overflow: dropped oldest chunk segment=%s start_ms=%s end_ms=%s",
-                    dropped.segment_id,
-                    dropped.start_ms,
-                    dropped.end_ms,
+                    candidate.segment_id,
+                    candidate.start_ms,
+                    candidate.end_ms,
                 )
-        self._chunks.put_nowait(chunk)
+                del buffered[index]
+                self._queued_chunks -= 1
+                break
+
+        for candidate in buffered:
+            self._items.put_nowait(candidate)
 
     async def _transcribe_chunks(self) -> None:
         segment_texts: dict[str, str] = {}
         while True:
-            chunk = await self._chunks.get()
-            if chunk is None:
+            item = await self._items.get()
+            if item is None:
                 return
+            if isinstance(item, SegmentFinalize):
+                text = segment_texts.pop(item.segment_id, "")
+                if text:
+                    await self._send_event(
+                        TranscriptFinalEvent(
+                            type="transcript.final",
+                            segment_id=item.segment_id,
+                            text=text,
+                            start_ms=item.start_ms,
+                            end_ms=item.end_ms,
+                        )
+                    )
+                continue
+
+            chunk = item
+            self._queued_chunks -= 1
             try:
                 result = await self._asr.transcribe(
                     chunk.audio,
@@ -277,8 +363,12 @@ class AudioPipeline:
             text = result.text.strip()
             if not text:
                 continue
+
             previous = segment_texts.get(chunk.segment_id, "")
-            accumulated = f"{previous} {text}".strip() if previous else text
+            merged = merge_overlapping_text(previous, text)
+            accumulated = f"{previous} {merged}".strip() if merged else previous
+            if not accumulated:
+                continue
             segment_texts[chunk.segment_id] = accumulated
             await self._send_event(
                 TranscriptPartialEvent(

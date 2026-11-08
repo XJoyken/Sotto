@@ -137,6 +137,10 @@ describe("session UI with a fake SessionClient", () => {
     expect(screen.getByText("Первая версия фразы")).toBeInTheDocument()
     expect(screen.getByText("1:05")).toBeInTheDocument()
     expect(screen.getByTestId("transcript")).toHaveAttribute("aria-live", "polite")
+    expect(screen.getByTestId("transcript-entry-segment-1")).toHaveAttribute(
+      "data-status",
+      "partial",
+    )
 
     act(() =>
       client.emit({
@@ -178,6 +182,99 @@ describe("session UI with a fake SessionClient", () => {
     expect(transcript).toHaveTextContent("Вторая фраза")
     expect(transcript.textContent?.indexOf("Первая фраза")).toBeLessThan(
       transcript.textContent?.indexOf("Вторая фраза") ?? -1,
+    )
+  })
+
+  it("replaces a partial entry with its final version and keeps the timestamp", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.partial",
+        segmentId: "segment-1",
+        text: "Промежуточная фраза",
+        startMs: 5_000,
+        endMs: 7_000,
+      }),
+    )
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Финальная фраза",
+        startMs: 5_000,
+        endMs: 8_000,
+      }),
+    )
+
+    expect(screen.queryByText("Промежуточная фраза")).not.toBeInTheDocument()
+    expect(screen.getByText("Финальная фраза")).toBeInTheDocument()
+    const entry = screen.getByTestId("transcript-entry-segment-1")
+    expect(entry).toHaveAttribute("data-status", "final")
+    expect(entry).toHaveTextContent("0:05")
+    expect(screen.getAllByTestId(/transcript-entry-/)).toHaveLength(1)
+  })
+
+  it("orders final phrases by their timestamps and shows each start time", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() => {
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-2",
+        text: "Вторая финальная фраза",
+        startMs: 12_000,
+        endMs: 14_000,
+      })
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Первая финальная фраза",
+        startMs: 2_000,
+        endMs: 4_000,
+      })
+    })
+
+    const transcript = screen.getByTestId("transcript")
+    expect(transcript.textContent?.indexOf("Первая финальная фраза")).toBeLessThan(
+      transcript.textContent?.indexOf("Вторая финальная фраза") ?? -1,
+    )
+    expect(transcript).toHaveTextContent("0:02")
+    expect(transcript).toHaveTextContent("0:12")
+    expect(screen.getAllByTestId(/transcript-entry-/)).toHaveLength(2)
+  })
+
+  it("ignores a late partial event after the segment is final", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Финальная фраза",
+        startMs: 1_000,
+        endMs: 3_000,
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.partial",
+        segmentId: "segment-1",
+        text: "Устаревшая промежуточная фраза",
+        startMs: 1_000,
+        endMs: 4_000,
+      }),
+    )
+
+    expect(screen.getByText("Финальная фраза")).toBeInTheDocument()
+    expect(screen.queryByText("Устаревшая промежуточная фраза")).not.toBeInTheDocument()
+    expect(screen.getByTestId("transcript-entry-segment-1")).toHaveAttribute(
+      "data-status",
+      "final",
     )
   })
 
