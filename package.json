@@ -1,0 +1,27 @@
+{
+  "name": "sotto",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sotto — lecture assistant walking skeleton",
+  "workspaces": [
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others --names api,web --prefix-colors blue,green \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "uv run --directory apps/api uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "dev:web": "npm run dev --workspace @sotto/web",
+    "lint": "npm run lint --workspace @sotto/web && npm run lint:api",
+    "lint:api": "uv run --directory apps/api ruff check .",
+    "typecheck": "npm run typecheck --workspace @sotto/web && npm run typecheck:api",
+    "typecheck:api": "uv run --directory apps/api mypy .",
+    "test": "npm run test --workspace @sotto/web && npm run test:api",
+    "test:api": "uv run --directory apps/api pytest",
+    "build": "npm run build --workspace @sotto/web"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}
