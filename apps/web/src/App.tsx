@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -18,6 +19,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { MaterialCard } from "@/components/material-card"
+import { UnansweredQuestions } from "@/components/unanswered-questions"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
 import { MAX_CONTEXT_CHARS, type AnswerRecord } from "@/lib/contracts"
@@ -29,7 +31,12 @@ import {
   type MaterialsResponse,
   prepareMaterials,
 } from "@/lib/materials"
-import { addUnansweredQuestion, takeLatestUnansweredBatch } from "@/lib/unansweredQuestions"
+import {
+  addUnansweredQuestion,
+  MAX_QUESTIONS_PER_REQUEST,
+  takeLatestUnansweredBatch,
+  takeSelectedUnansweredBatch,
+} from "@/lib/unansweredQuestions"
 import {
   AUTO_ANSWER_DEDUP_MS,
   focusQuestion,
@@ -212,6 +219,63 @@ function sortAnswersNewestFirst(entries: AnswerRecord[]): AnswerRecord[] {
   })
 }
 
+type UnansweredState = {
+  questions: string[]
+  selected: string[]
+}
+
+type UnansweredAction =
+  | { type: "add"; question: string }
+  | { type: "toggle"; question: string }
+  | { type: "replace"; questions: string[] }
+  | { type: "clear" }
+
+const emptyUnansweredState: UnansweredState = { questions: [], selected: [] }
+
+function unansweredReducer(
+  state: UnansweredState,
+  action: UnansweredAction,
+): UnansweredState {
+  switch (action.type) {
+    case "add": {
+      const questions = addUnansweredQuestion(state.questions, action.question)
+      if (questions === state.questions) {
+        return state
+      }
+      return {
+        questions,
+        selected: state.selected.filter((question) => questions.includes(question)),
+      }
+    }
+    case "toggle": {
+      if (!state.questions.includes(action.question)) {
+        return state
+      }
+      if (state.selected.includes(action.question)) {
+        return {
+          ...state,
+          selected: state.selected.filter(
+            (question) => question !== action.question,
+          ),
+        }
+      }
+      if (state.selected.length >= MAX_QUESTIONS_PER_REQUEST) {
+        return state
+      }
+      return { ...state, selected: [...state.selected, action.question] }
+    }
+    case "replace":
+      return {
+        questions: action.questions,
+        selected: state.selected.filter((question) =>
+          action.questions.includes(question),
+        ),
+      }
+    case "clear":
+      return emptyUnansweredState
+  }
+}
+
 type StreamingAnswerStore = {
   get: () => StreamingAnswer | null
   set: (answer: StreamingAnswer | null) => void
@@ -278,7 +342,11 @@ export function App({
   )
   const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null)
   const [answerPreparing, setAnswerPreparing] = useState(false)
-  const [unansweredQuestions, setUnansweredQuestions] = useState<string[]>([])
+  const [unanswered, dispatchUnanswered] = useReducer(
+    unansweredReducer,
+    emptyUnansweredState,
+  )
+  const unansweredQuestions = unanswered.questions
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
@@ -337,6 +405,10 @@ export function App({
     answerRequestInFlightRef.current = false
     clearAnswerHistory()
   }, [clearAnswerHistory, setStreamingAnswer])
+
+  const clearUnansweredQuestions = useCallback(() => {
+    dispatchUnanswered({ type: "clear" })
+  }, [])
 
   const stopCapture = useCallback(() => {
     desiredRecordingRef.current = false
@@ -461,7 +533,7 @@ export function App({
     setResetConfirmOpen(false)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
-    setUnansweredQuestions([])
+    clearUnansweredQuestions()
     clearAnswers()
     updatePhase("connecting")
     if (client.getStatus() === "open") {
@@ -469,7 +541,7 @@ export function App({
     } else {
       client.connect()
     }
-  }, [clearAnswers, client, sendStart, updatePhase])
+  }, [clearAnswers, clearUnansweredQuestions, client, sendStart, updatePhase])
 
   useEffect(() => {
     const unsubscribeStatus = client.onStatusChange((status) => {
@@ -497,7 +569,7 @@ export function App({
           setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setUnansweredQuestions([])
+          clearUnansweredQuestions()
           const activeAnswer = streamingAnswerStore.get()
           if (activeAnswer !== null) {
             recordAnswer({
@@ -539,7 +611,7 @@ export function App({
           if (event.restored) {
             clearAnswerHistory()
           } else {
-            setUnansweredQuestions([])
+            clearUnansweredQuestions()
             clearAnswers()
           }
           if (hasPendingContext) {
@@ -625,9 +697,7 @@ export function App({
               setCopiedAnswerId(null)
               client.send({ type: "answer.request", question: focusedQuestion })
             } else if (focusedQuestion !== null && !alreadyFinal) {
-              setUnansweredQuestions((previous) =>
-                addUnansweredQuestion(previous, focusedQuestion),
-              )
+              dispatchUnanswered({ type: "add", question: focusedQuestion })
             }
           }
           break
@@ -660,7 +730,7 @@ export function App({
           setMaterialError(null)
           answerRequestInFlightRef.current = false
           setAnswerPreparing(false)
-          setUnansweredQuestions([])
+          clearUnansweredQuestions()
           clearAnswers()
           break
         case "answer.started": {
@@ -754,6 +824,7 @@ export function App({
     attachSession,
     clearAnswerHistory,
     clearAnswers,
+    clearUnansweredQuestions,
     client,
     loadSessionMaterials,
     recordAnswer,
@@ -844,7 +915,7 @@ export function App({
       const batch = takeLatestUnansweredBatch(unansweredQuestions)
       if (batch !== null) {
         questionText = batch.question
-        setUnansweredQuestions(batch.remaining)
+        dispatchUnanswered({ type: "replace", questions: batch.remaining })
       } else {
         const transcriptTail = lastSentences(
           transcript.map((entry) => entry.text),
@@ -861,6 +932,29 @@ export function App({
     } else {
       client.send({ type: "answer.request", question: questionText })
     }
+  }
+
+  function sendUnansweredQuestions(questionsToSend: readonly string[]) {
+    if (
+      !isSessionAlive(phaseRef.current) ||
+      answerRequestInFlightRef.current ||
+      streamingAnswerStore.get() !== null
+    ) {
+      return
+    }
+    const batch = takeSelectedUnansweredBatch(
+      unansweredQuestions,
+      questionsToSend,
+    )
+    if (batch === null) {
+      return
+    }
+    dispatchUnanswered({ type: "replace", questions: batch.remaining })
+    setErrorMessage(null)
+    setCopiedAnswerId(null)
+    answerRequestInFlightRef.current = true
+    setAnswerPreparing(true)
+    client.send({ type: "answer.request", question: batch.question })
   }
 
   function handleToggleAnswer(answerId: string) {
@@ -1131,7 +1225,7 @@ export function App({
     setBrowserNotice(null)
     answerRequestInFlightRef.current = false
     setAnswerPreparing(false)
-    setUnansweredQuestions([])
+    clearUnansweredQuestions()
     updatePhase("connecting")
     if (sessionIdRef.current === null) {
       if (client.getStatus() === "open") {
@@ -1556,13 +1650,15 @@ export function App({
                 className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
               {unansweredQuestions.length > 0 && (
-                <p
-                  data-testid="unanswered-questions-count"
-                  aria-live="polite"
-                  className="text-sm font-medium"
-                >
-                  Вопросов без ответа: {unansweredQuestions.length}
-                </p>
+                <UnansweredQuestions
+                  questions={unansweredQuestions}
+                  selectedQuestions={unanswered.selected}
+                  canSend={canAsk}
+                  onToggleQuestion={(question) =>
+                    dispatchUnanswered({ type: "toggle", question })
+                  }
+                  onSendQuestions={sendUnansweredQuestions}
+                />
               )}
               <div className="flex flex-wrap items-center gap-3">
                 <button
@@ -1581,7 +1677,7 @@ export function App({
               </div>
               <p id="question-hint" className="text-xs text-muted-foreground">
                 {unansweredQuestions.length > 0
-                  ? "Если поле пустое, ассистент ответит на вопросы без ответа: не больше трёх за раз."
+                  ? "Если поле пустое, ассистент ответит на вопросы из списка: все или последние пять."
                   : "Если поле пустое, ассистент ответит по последним двум предложениям стенограммы."}
               </p>
             </div>

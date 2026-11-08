@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest"
 
 import {
   addUnansweredQuestion,
+  MAX_UNANSWERED_QUESTIONS,
   takeLatestUnansweredBatch,
+  takeSelectedUnansweredBatch,
 } from "./unansweredQuestions"
 
 describe("addUnansweredQuestion", () => {
@@ -31,6 +33,17 @@ describe("addUnansweredQuestion", () => {
 
     expect(addUnansweredQuestion(unanswered, "   ")).toBe(unanswered)
   })
+
+  it("keeps only the ten latest questions and drops the oldest", () => {
+    let unanswered: string[] = []
+    for (let index = 1; index <= MAX_UNANSWERED_QUESTIONS + 2; index += 1) {
+      unanswered = addUnansweredQuestion(unanswered, `Вопрос ${index}?`)
+    }
+
+    expect(unanswered).toHaveLength(MAX_UNANSWERED_QUESTIONS)
+    expect(unanswered[0]).toBe("Вопрос 3?")
+    expect(unanswered.at(-1)).toBe("Вопрос 12?")
+  })
 })
 
 describe("takeLatestUnansweredBatch", () => {
@@ -38,24 +51,26 @@ describe("takeLatestUnansweredBatch", () => {
     expect(takeLatestUnansweredBatch([])).toBeNull()
   })
 
-  it("prefixes the latest three questions with the numbering instruction and keeps the earlier ones", () => {
+  it("prefixes the latest five questions with the numbering instruction and keeps the earlier ones", () => {
     const batch = takeLatestUnansweredBatch([
       "Первый вопрос?",
       "Второй вопрос?",
       "Третий вопрос?",
       "Четвёртый вопрос?",
       "Пятый вопрос?",
+      "Шестой вопрос?",
+      "Седьмой вопрос?",
     ])
 
     expect(batch).toEqual({
       question:
         "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
-        "Третий вопрос?\nЧетвёртый вопрос?\nПятый вопрос?",
+        "Третий вопрос?\nЧетвёртый вопрос?\nПятый вопрос?\nШестой вопрос?\nСедьмой вопрос?",
       remaining: ["Первый вопрос?", "Второй вопрос?"],
     })
   })
 
-  it("leaves nothing unanswered after sending up to three questions", () => {
+  it("leaves nothing unanswered after sending up to five questions", () => {
     expect(
       takeLatestUnansweredBatch(["Первый вопрос?", "Второй вопрос?"]),
     ).toEqual({
@@ -63,6 +78,47 @@ describe("takeLatestUnansweredBatch", () => {
         "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
         "Первый вопрос?\nВторой вопрос?",
       remaining: [],
+    })
+  })
+
+  it("sends a single question without the numbering instruction", () => {
+    expect(takeLatestUnansweredBatch(["Единственный вопрос?"])).toEqual({
+      question: "Единственный вопрос?",
+      remaining: [],
+    })
+  })
+})
+
+describe("takeSelectedUnansweredBatch", () => {
+  it("returns null when nothing is selected", () => {
+    expect(
+      takeSelectedUnansweredBatch(["Первый вопрос?"], []),
+    ).toBeNull()
+  })
+
+  it("sends selected questions in list order and keeps the unsent ones", () => {
+    expect(
+      takeSelectedUnansweredBatch(
+        ["Первый вопрос?", "Второй вопрос?", "Третий вопрос?"],
+        ["Третий вопрос?", "Первый вопрос?"],
+      ),
+    ).toEqual({
+      question:
+        "Ответь на каждый вопрос отдельно, по порядку, с нумерацией:\n" +
+        "Первый вопрос?\nТретий вопрос?",
+      remaining: ["Второй вопрос?"],
+    })
+  })
+
+  it("sends a single selected question without the numbering instruction", () => {
+    expect(
+      takeSelectedUnansweredBatch(
+        ["Первый вопрос?", "Второй вопрос?"],
+        ["Второй вопрос?"],
+      ),
+    ).toEqual({
+      question: "Второй вопрос?",
+      remaining: ["Первый вопрос?"],
     })
   })
 })
