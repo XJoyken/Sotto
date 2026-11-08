@@ -19,6 +19,9 @@ from starlette.testclient import WebSocketTestSession
 from app.asr import ASRRateLimited, ASRUnavailable, FakeASR
 from app.audio import AudioConfig, FakeVAD
 from app.events import (
+    AnswerDeltaEvent,
+    AnswerDoneEvent,
+    AnswerStartedEvent,
     ErrorEvent,
     ServerEvent,
     SessionEndedEvent,
@@ -27,6 +30,7 @@ from app.events import (
     TranscriptPartialEvent,
     server_event_adapter,
 )
+from app.llm import FakeLLM, LLMError
 from app.main import create_app
 
 
@@ -80,10 +84,29 @@ def receive_until_ended(socket: WebSocketTestSession) -> list[ServerEvent]:
             return events
 
 
+def receive_until_final(socket: WebSocketTestSession) -> list[ServerEvent]:
+    events: list[ServerEvent] = []
+    while True:
+        event = receive_event(socket)
+        events.append(event)
+        if isinstance(event, TranscriptFinalEvent):
+            return events
+
+
+def receive_until_answer_done(socket: WebSocketTestSession) -> list[ServerEvent]:
+    events: list[ServerEvent] = []
+    while True:
+        event = receive_event(socket)
+        events.append(event)
+        if isinstance(event, AnswerDoneEvent):
+            return events
+
+
 @contextmanager
 def audio_session(
     *,
     asr: FakeASR | None = None,
+    llm: FakeLLM | None = None,
     config: AudioConfig = TEST_AUDIO_CONFIG,
     context: str | None = None,
     vad: FakeVAD | None = None,
@@ -93,6 +116,7 @@ def audio_session(
         sweeper_interval_seconds=None,
         vad_factory=(lambda: vad) if vad is not None else (lambda: FakeVAD(threshold=1000.0)),
         asr_provider=asr or FakeASR(),
+        llm_provider=llm or FakeLLM(),
         audio_config=config,
     )
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
@@ -476,3 +500,97 @@ def test_asr_chunk_logs_metadata_but_not_transcript_text(
     assert "latency_ms=" in line
     assert "chars=" in line
     assert "Секретная фраза" not in line
+
+
+def test_explicit_question_streams_answer_events_in_order() -> None:
+    llm = FakeLLM(deltas=["Ответ ", "по материалам ", "лекции."])
+    with audio_session(llm=llm, context="Тема: нейронные сети") as (_, socket, _):
+        socket.send_json({"type": "answer.request", "question": "  Что такое нейросеть?  "})
+        events = receive_until_answer_done(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    assert isinstance(events[0], AnswerStartedEvent)
+    assert events[0].question == "Что такое нейросеть?"
+    deltas = [event for event in events if isinstance(event, AnswerDeltaEvent)]
+    done = events[-1]
+    assert isinstance(done, AnswerDoneEvent)
+    assert len(deltas) == 3
+    assert "".join(delta.text for delta in deltas) == done.text == "Ответ по материалам лекции."
+    assert llm.calls[0].question == "Что такое нейросеть?"
+    assert llm.calls[0].lecture_context == "Тема: нейронные сети"
+    assert llm.calls[0].transcript_excerpt == ""
+
+
+def test_empty_question_uses_the_last_final_transcript_phrase() -> None:
+    llm = FakeLLM(deltas=["Короткий ", "ответ."])
+    with audio_session(llm=llm) as (_, socket, _):
+        send_audio(socket, pcm16_tone(300))
+        send_audio(socket, pcm16_silence(700))
+        final_events = receive_until_final(socket)
+        final = final_events[-1]
+        assert isinstance(final, TranscriptFinalEvent)
+
+        socket.send_json({"type": "answer.request"})
+        answer_events = receive_until_answer_done(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    started = answer_events[0]
+    assert isinstance(started, AnswerStartedEvent)
+    assert started.question == final.text
+    assert llm.calls[0].question == final.text
+    assert f"[0:00] {final.text}" in llm.calls[0].transcript_excerpt
+
+
+def test_no_question_and_empty_transcript_returns_no_question_without_calling_llm() -> None:
+    llm = FakeLLM()
+    with audio_session(llm=llm) as (_, socket, _):
+        socket.send_json({"type": "answer.request"})
+        error = receive_event(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    assert isinstance(error, ErrorEvent)
+    assert error.code == "no_question"
+    assert error.recoverable is True
+    assert llm.calls == []
+
+
+def test_second_answer_request_while_streaming_returns_answer_in_progress() -> None:
+    llm = FakeLLM(deltas=["Часть 1 ", "Часть 2."], delay_seconds=0.1)
+    with audio_session(llm=llm) as (_, socket, _):
+        socket.send_json({"type": "answer.request", "question": "Первый вопрос"})
+        started = receive_event(socket)
+        assert isinstance(started, AnswerStartedEvent)
+
+        socket.send_json({"type": "answer.request", "question": "Второй вопрос"})
+        error = receive_event(socket)
+        assert isinstance(error, ErrorEvent)
+        assert error.code == "answer_in_progress"
+        assert error.recoverable is True
+
+        rest = receive_until_answer_done(socket)
+        socket.send_json({"type": "session.stop"})
+        receive_until_ended(socket)
+
+    assert isinstance(rest[-1], AnswerDoneEvent)
+    assert len(llm.calls) == 1
+    assert llm.calls[0].question == "Первый вопрос"
+
+
+def test_llm_error_is_recoverable_and_the_session_stays_active() -> None:
+    llm = FakeLLM(error=LLMError("provider exploded"))
+    with audio_session(llm=llm) as (_, socket, _):
+        socket.send_json({"type": "answer.request", "question": "Вопрос"})
+        started = receive_event(socket)
+        error = receive_event(socket)
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    assert isinstance(started, AnswerStartedEvent)
+    assert isinstance(error, ErrorEvent)
+    assert error.code == "llm_failed"
+    assert error.recoverable is True
+    assert isinstance(events[-1], SessionEndedEvent)
+    assert len(llm.calls) == 1

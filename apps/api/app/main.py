@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from uuid import uuid4
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ValidationError
@@ -14,7 +16,10 @@ from app.audio import AudioConfig, SileroVAD
 from app.config import Settings, build_asr_provider
 from app.events import (
     MAX_CONTEXT_CHARS,
+    AnswerDeltaEvent,
+    AnswerDoneEvent,
     AnswerRequestEvent,
+    AnswerStartedEvent,
     ClientEvent,
     ErrorCode,
     ErrorEvent,
@@ -25,10 +30,14 @@ from app.events import (
     SessionStopEvent,
     client_event_adapter,
 )
+from app.llm import FakeLLM, LLMProvider
 from app.pipeline import AudioPipeline, VADFactory
 from app.sessions import Clock, SessionLimits, SessionManager, SystemClock
+from app.transcript import SessionTranscript
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
+
+logger = logging.getLogger(__name__)
 
 
 class HealthResponse(BaseModel):
@@ -56,6 +65,7 @@ def create_app(
     sweeper_interval_seconds: float | None = 60.0,
     vad_factory: VADFactory | None = None,
     asr_provider: ASRProvider | None = None,
+    llm_provider: LLMProvider | None = None,
     audio_config: AudioConfig | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else Settings()
@@ -64,6 +74,7 @@ def create_app(
     resolved_asr = (
         asr_provider if asr_provider is not None else build_asr_provider(resolved_settings)
     )
+    resolved_llm = llm_provider if llm_provider is not None else FakeLLM()
     resolved_audio_config = audio_config if audio_config is not None else AudioConfig()
     session_manager = SessionManager(clock=resolved_clock, limits=limits)
 
@@ -82,6 +93,7 @@ def create_app(
                 with suppress(asyncio.CancelledError):
                     await sweeper
             await resolved_asr.aclose()
+            await resolved_llm.aclose()
 
     app = FastAPI(title="Sotto API", version=__version__, lifespan=lifespan)
     app.state.session_manager = session_manager
@@ -89,6 +101,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.audio_config = resolved_audio_config
     app.state.asr_provider = resolved_asr
+    app.state.llm_provider = resolved_llm
     app.state.vad_factory = resolved_vad_factory
 
     @app.get("/api/health", response_model=HealthResponse)
@@ -101,6 +114,48 @@ def create_app(
         sink = EventSink(websocket)
         session_id: str | None = None
         pipeline: AudioPipeline | None = None
+        transcript: SessionTranscript | None = None
+        answer_task: asyncio.Task[None] | None = None
+
+        async def stop_answer() -> None:
+            nonlocal answer_task
+            if answer_task is None:
+                return
+            answer_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await answer_task
+            answer_task = None
+
+        async def run_answer(
+            answer_id: str,
+            question: str,
+            lecture_context: str,
+            transcript_excerpt: str,
+        ) -> None:
+            nonlocal answer_task
+            try:
+                await _stream_llm_answer(
+                    provider=resolved_llm,
+                    sink=sink,
+                    answer_id=answer_id,
+                    question=question,
+                    lecture_context=lecture_context,
+                    transcript_excerpt=transcript_excerpt,
+                    session_id=session_id or "",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "answer stream failed session=%s answer=%s provider=%s model=%s",
+                    session_id,
+                    answer_id,
+                    resolved_llm.provider_name,
+                    resolved_llm.model,
+                )
+            finally:
+                answer_task = None
+
         try:
             while True:
                 message = await websocket.receive()
@@ -149,11 +204,13 @@ def create_app(
                     if session is None:
                         session_id = None
                     elif session_manager.is_over_duration_limit(session):
+                        await stop_answer()
                         if pipeline is not None:
                             await pipeline.stop()
                             pipeline = None
                         ended = session_manager.end(session_id)
                         session_id = None
+                        transcript = None
                         await sink.send(
                             _error(
                                 code="session_limit",
@@ -183,6 +240,7 @@ def create_app(
                         continue
                     session = session_manager.start(event.context)
                     session_id = session.session_id
+                    transcript = SessionTranscript()
                     await sink.send(
                         SessionStartedEvent(
                             type="session.started",
@@ -196,6 +254,7 @@ def create_app(
                         vad_factory=resolved_vad_factory,
                         asr=resolved_asr,
                         context=event.context,
+                        transcript=transcript,
                         send_event=sink.send,
                     )
                     pipeline.start()
@@ -203,11 +262,13 @@ def create_app(
                     if session_id is None:
                         await sink.send(_not_started_error())
                         continue
+                    await stop_answer()
                     if pipeline is not None:
                         await pipeline.stop()
                         pipeline = None
                     ended = session_manager.end(session_id)
                     session_id = None
+                    transcript = None
                     if ended is None:
                         await sink.send(_not_started_error())
                         continue
@@ -219,26 +280,136 @@ def create_app(
                         )
                     )
                 elif isinstance(event, AnswerRequestEvent):
-                    if session_id is None:
+                    if session_id is None or transcript is None:
                         await sink.send(_not_started_error())
-                    else:
-                        session_manager.touch(session_id)
+                        continue
+                    if answer_task is not None and not answer_task.done():
                         await sink.send(
                             _error(
-                                code="llm_failed",
-                                message="Ответы на вопросы появятся в следующем обновлении.",
+                                code="answer_in_progress",
+                                message="Ответ уже формируется. Дождитесь его завершения.",
                                 recoverable=True,
                             )
                         )
+                        continue
+
+                    session_manager.touch(session_id)
+                    question = (event.question or "").strip()
+                    if not question:
+                        question = transcript.last_final_text() or ""
+                    if not question:
+                        await sink.send(
+                            _error(
+                                code="no_question",
+                                message="Введите вопрос или дождитесь финальной фразы лекции.",
+                                recoverable=True,
+                            )
+                        )
+                        continue
+
+                    session = session_manager.get(session_id)
+                    lecture_context = (session.context or "") if session is not None else ""
+                    transcript_excerpt = transcript.excerpt_last_minutes()
+                    answer_id = uuid4().hex
+                    logger.info(
+                        "answer request session=%s answer=%s provider=%s model=%s "
+                        "question_chars=%d excerpt_chars=%d",
+                        session_id,
+                        answer_id,
+                        resolved_llm.provider_name,
+                        resolved_llm.model,
+                        len(question),
+                        len(transcript_excerpt),
+                    )
+                    answer_task = asyncio.create_task(
+                        run_answer(
+                            answer_id,
+                            question,
+                            lecture_context,
+                            transcript_excerpt,
+                        )
+                    )
         except WebSocketDisconnect:
             pass
         finally:
+            await stop_answer()
             if pipeline is not None:
                 pipeline.cancel()
             if session_id is not None:
                 session_manager.end(session_id)
+            transcript = None
 
     return app
+
+
+async def _stream_llm_answer(
+    *,
+    provider: LLMProvider,
+    sink: EventSink,
+    answer_id: str,
+    question: str,
+    lecture_context: str,
+    transcript_excerpt: str,
+    session_id: str,
+) -> None:
+    await sink.send(
+        AnswerStartedEvent(
+            type="answer.started",
+            answer_id=answer_id,
+            question=question,
+        )
+    )
+
+    parts: list[str] = []
+    try:
+        async for delta in provider.stream_answer(
+            question=question,
+            lecture_context=lecture_context,
+            transcript_excerpt=transcript_excerpt,
+        ):
+            if not delta:
+                continue
+            parts.append(delta)
+            await sink.send(
+                AnswerDeltaEvent(
+                    type="answer.delta",
+                    answer_id=answer_id,
+                    text=delta,
+                )
+            )
+    except Exception:
+        logger.exception(
+            "llm failed session=%s answer=%s provider=%s model=%s",
+            session_id,
+            answer_id,
+            provider.provider_name,
+            provider.model,
+        )
+        await sink.send(
+            _error(
+                code="llm_failed",
+                message="Не удалось получить ответ. Попробуйте ещё раз.",
+                recoverable=True,
+            )
+        )
+        return
+
+    text = "".join(parts)
+    logger.info(
+        "answer done session=%s answer=%s provider=%s model=%s chars=%d",
+        session_id,
+        answer_id,
+        provider.provider_name,
+        provider.model,
+        len(text),
+    )
+    await sink.send(
+        AnswerDoneEvent(
+            type="answer.done",
+            answer_id=answer_id,
+            text=text,
+        )
+    )
 
 
 async def _handle_audio_frame(

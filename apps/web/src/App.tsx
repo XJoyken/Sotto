@@ -36,6 +36,18 @@ type TranscriptEntry = {
   status: "partial" | "final"
 }
 
+type AnswerState = {
+  answerId: string
+  question: string
+  text: string
+  status: "streaming" | "done" | "error"
+  errorMessage: string | null
+}
+
+type AnswerRequest = {
+  question?: string
+}
+
 type AppProps = {
   createSessionClient?: () => SessionClient
   createAudioCapture?: () => AudioCapture
@@ -103,11 +115,16 @@ export function App({
   const [context, setContext] = useState("")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
+  const [question, setQuestion] = useState("")
+  const [answer, setAnswer] = useState<AnswerState | null>(null)
+  const [lastAnswerRequest, setLastAnswerRequest] = useState<AnswerRequest | null>(null)
+  const [copied, setCopied] = useState(false)
 
   const phaseRef = useRef<SessionPhase>("idle")
   const pendingStartRef = useRef<{ context?: string } | null>(null)
   const captureRunningRef = useRef(false)
   const transcriptEndRef = useRef<HTMLDivElement | null>(null)
+  const answerEndRef = useRef<HTMLDivElement | null>(null)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
@@ -195,6 +212,15 @@ export function App({
           updatePhase("idle")
           setSessionId(null)
           setErrorMessage("Соединение потеряно. Начните сессию заново.")
+          setAnswer((previous) =>
+            previous?.status === "streaming"
+              ? {
+                  ...previous,
+                  status: "error",
+                  errorMessage: "Соединение потеряно.",
+                }
+              : previous,
+          )
         }
       }
     })
@@ -205,6 +231,9 @@ export function App({
           setSessionId(event.sessionId)
           updatePhase("active")
           setErrorMessage(null)
+          setAnswer(null)
+          setLastAnswerRequest(null)
+          setCopied(false)
           break
         case "transcript.partial":
           setTranscript((previous) =>
@@ -232,9 +261,54 @@ export function App({
           stopCapture()
           setSessionId(null)
           updatePhase("ended")
+          setAnswer((previous) =>
+            previous?.status === "streaming"
+              ? {
+                  ...previous,
+                  status: "error",
+                  errorMessage: "Сессия завершена.",
+                }
+              : previous,
+          )
+          break
+        case "answer.started":
+          setAnswer({
+            answerId: event.answerId,
+            question: event.question,
+            text: "",
+            status: "streaming",
+            errorMessage: null,
+          })
+          setCopied(false)
+          break
+        case "answer.delta":
+          setAnswer((previous) =>
+            previous?.answerId === event.answerId
+              ? { ...previous, text: previous.text + event.text }
+              : previous,
+          )
+          break
+        case "answer.done":
+          setAnswer((previous) =>
+            previous?.answerId === event.answerId
+              ? { ...previous, text: event.text, status: "done" }
+              : previous,
+          )
           break
         case "error":
-          setErrorMessage(event.message)
+          if (event.code === "llm_failed") {
+            setAnswer((previous) =>
+              previous === null
+                ? previous
+                : {
+                    ...previous,
+                    status: "error",
+                    errorMessage: event.message,
+                  },
+            )
+          } else {
+            setErrorMessage(event.message)
+          }
           break
         default:
           break
@@ -252,6 +326,57 @@ export function App({
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
   }, [transcript])
+
+  useEffect(() => {
+    answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
+  }, [answer?.text])
+
+  function requestAnswer(useLastPhrase: boolean) {
+    if (phaseRef.current !== "active") {
+      return
+    }
+    const trimmed = question.trim()
+    if (!useLastPhrase && trimmed === "") {
+      return
+    }
+
+    const request: AnswerRequest = useLastPhrase ? {} : { question: trimmed }
+    setLastAnswerRequest(request)
+    setErrorMessage(null)
+    setAnswer(null)
+    setCopied(false)
+    if (request.question === undefined) {
+      client.send({ type: "answer.request" })
+    } else {
+      client.send({ type: "answer.request", question: request.question })
+    }
+  }
+
+  function retryAnswer() {
+    if (lastAnswerRequest === null || phaseRef.current !== "active") {
+      return
+    }
+    setErrorMessage(null)
+    setAnswer(null)
+    setCopied(false)
+    if (lastAnswerRequest.question === undefined) {
+      client.send({ type: "answer.request" })
+    } else {
+      client.send({ type: "answer.request", question: lastAnswerRequest.question })
+    }
+  }
+
+  async function handleCopyAnswer() {
+    if (answer === null || answer.text === "") {
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(answer.text)
+      setCopied(true)
+    } catch {
+      setErrorMessage("Не удалось скопировать ответ. Скопируйте текст вручную.")
+    }
+  }
 
   async function handleStart() {
     setErrorMessage(null)
@@ -301,6 +426,8 @@ export function App({
   const canStart = phase === "idle" || phase === "ended"
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
+  const answerStreaming = answer?.status === "streaming"
+  const canAsk = phase === "active" && !answerStreaming
 
   return (
     <main className="min-h-dvh bg-background px-4 py-10 sm:py-16">
@@ -311,8 +438,8 @@ export function App({
           </p>
           <h1 className="text-3xl font-semibold tracking-tight">Ассистент на паре</h1>
           <p className="text-muted-foreground">
-            Слушайте лекцию — промежуточная стенограмма появится здесь. Ответы появятся в
-            следующем обновлении.
+            Слушайте лекцию — стенограмма появится здесь, а по вопросу можно получить
+            краткий ответ по материалам занятия.
           </p>
         </header>
 
@@ -440,6 +567,109 @@ export function App({
               )}
               <div ref={transcriptEndRef} />
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Ответ по лекции</CardTitle>
+            <CardDescription>
+              Введите вопрос или возьмите последнюю финальную фразу стенограммы.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                aria-label="Вопрос к лекции"
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+                disabled={phase !== "active"}
+                placeholder="Что непонятно в лекции?"
+                className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => requestAnswer(false)}
+                  disabled={!canAsk || question.trim() === ""}
+                  className={primaryButtonClass}
+                >
+                  Ответить
+                </button>
+                <button
+                  type="button"
+                  onClick={() => requestAnswer(true)}
+                  disabled={!canAsk}
+                  className={secondaryButtonClass}
+                >
+                  Ответить сейчас
+                </button>
+              </div>
+            </div>
+
+            {answer === null ? (
+              <p className="text-sm text-muted-foreground">Ответ появится здесь.</p>
+            ) : (
+              <div
+                data-testid="answer"
+                data-status={answer.status}
+                className="space-y-3 rounded-lg border bg-muted/30 px-4 py-3"
+              >
+                <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
+                <div aria-live="polite" className="space-y-1">
+                  <p className="whitespace-pre-wrap text-sm text-foreground">
+                    {answer.text}
+                    {answer.status === "streaming" && (
+                      <span aria-hidden="true" className="ml-0.5 animate-pulse">
+                        ▍
+                      </span>
+                    )}
+                  </p>
+                  <div ref={answerEndRef} />
+                </div>
+
+                {answer.status === "error" && answer.errorMessage !== null && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                  >
+                    {answer.errorMessage}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAnswer()}
+                    disabled={answer.text === ""}
+                    className={secondaryButtonClass}
+                  >
+                    {copied ? "Скопировано" : "Копировать"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnswer(null)
+                      setCopied(false)
+                    }}
+                    className={secondaryButtonClass}
+                  >
+                    Закрыть
+                  </button>
+                  {answer.status === "error" && lastAnswerRequest !== null && (
+                    <button
+                      type="button"
+                      onClick={retryAnswer}
+                      disabled={phase !== "active"}
+                      className={primaryButtonClass}
+                    >
+                      Повторить
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 

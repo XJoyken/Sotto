@@ -4,8 +4,8 @@ Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answe
 questions from the lecture context. This repository currently contains the walking-skeleton
 foundation, the typed WebSocket session contract, and the audio-to-transcript pipeline: a web
 app, an API, shared JSON fixtures, shared root commands, and CI. ASR uses a deterministic fake
-by default and can be switched to the real Groq Whisper adapter; LLM answers arrive in a later
-ticket.
+by default and can be switched to the real Groq Whisper adapter; answers use a deterministic
+fake LLM until the Gemini adapter arrives in a later ticket.
 
 ## Prerequisites
 
@@ -57,7 +57,9 @@ Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the A
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
-are removed. Stopping either process stops both (`concurrently --kill-others`).
+are removed. The answer card sends a typed question (or asks about the latest final phrase) and
+shows the streamed response from the fake LLM. Stopping either process stops both
+(`concurrently --kill-others`).
 
 ## Root commands
 
@@ -151,8 +153,10 @@ wired up in later tickets.
 │   │   │   ├── config.py     Environment settings and provider selection
 │   │   │   ├── events.py     Pydantic event contract
 │   │   │   ├── groq_asr.py   Real Groq Whisper adapter
+│   │   │   ├── llm.py        LLM protocol and deterministic fake
 │   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
+│   │   │   ├── transcript.py Final transcript store and 10-minute excerpt
 │   │   │   └── main.py       App factory, /api/health, /ws endpoint
 │   │   ├── scripts/          Groq ASR smoke command
 │   │   ├── tests/            pytest suite (health, contract, WebSocket, audio, ASR)
@@ -187,10 +191,10 @@ validate events against the same shapes:
   Both test suites validate every fixture, so changing a shape without updating the fixtures and
   both schemas fails CI.
 
-Client events currently handled: `session.start` (optional `context`, at most 4000 characters)
-and `session.stop`. `answer.request` is part of the fixed contract but its answer flow arrives in
-a later ticket. Server events defined by the contract: `session.started`, `transcript.partial`,
-`transcript.final`, `answer.started`, `answer.delta`, `answer.done`, `error`, and `session.ended`.
+Client events currently handled: `session.start` (optional `context`, at most 4000 characters),
+`session.stop`, and `answer.request` (optional `question`). Server events defined by the contract:
+`session.started`, `transcript.partial`, `transcript.final`, `answer.started`, `answer.delta`,
+`answer.done`, `error`, and `session.ended`.
 
 Session behavior:
 
@@ -211,6 +215,22 @@ The browser talks to the same origin: Vite proxies `/ws` (with WebSocket support
 UI uses the typed `SessionClient` interface from `apps/web/src/lib/sessionClient.ts`; the real
 implementation wraps `WebSocket`, and UI tests substitute an in-memory fake that implements the
 same interface.
+
+### Answer flow
+
+- `answer.request` with a non-empty `question` answers that question. Without a question, the
+  server falls back to the latest `transcript.final` phrase.
+- If there is neither a question nor a final phrase, the server returns `no_question` and never
+  calls the LLM.
+- The LLM request contains the question, the lecture context (up to 4000 characters) and the
+  final transcript from the last 10 minutes, formatted with `mm:ss` timestamps.
+- The deterministic `FakeLLM` streams several deltas: `answer.started`, one or more
+  `answer.delta`, then `answer.done` whose text equals the concatenated deltas.
+- Only one answer runs per session. A second request while streaming returns
+  `answer_in_progress` and leaves the first answer untouched.
+- An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and
+  offers a retry. Stopping the session or losing the socket cancels an in-flight answer.
+- The answer card supports copy and close, and announces updates through `aria-live`.
 
 ## CI
 
