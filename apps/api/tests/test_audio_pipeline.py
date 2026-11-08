@@ -23,6 +23,7 @@ from app.events import (
     ServerEvent,
     SessionEndedEvent,
     SessionStartedEvent,
+    TranscriptFinalEvent,
     TranscriptPartialEvent,
     server_event_adapter,
 )
@@ -42,6 +43,7 @@ TEST_AUDIO_CONFIG = AudioConfig(
     pre_roll_ms=128,
     hangover_ms=64,
     min_speech_ms=64,
+    segment_pause_ms=512,
     chunk_ms=200,
     overlap_ms=50,
 )
@@ -111,12 +113,15 @@ def test_speech_frames_produce_partial_transcripts_after_each_chunk() -> None:
         events = receive_until_ended(socket)
 
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
+    finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     assert len(partials) >= 3
     assert len({partial.segment_id for partial in partials}) == 1
     assert partials[-1].text == "Первая фраза. Вторая фраза. Третья фраза. Четвёртая фраза."
     assert partials[0].start_ms == 0
     assert partials[-1].end_ms == 608
-    assert not any(event.type == "transcript.final" for event in events)
+    assert len(finals) == 1
+    assert finals[0].segment_id == partials[-1].segment_id
+    assert finals[0].text == partials[-1].text
     assert len(asr.calls) == len(partials)
 
 
@@ -127,6 +132,7 @@ def test_speech_is_chunked_with_overlap_between_chunks() -> None:
         pre_roll_ms=0,
         hangover_ms=32,
         min_speech_ms=32,
+        segment_pause_ms=512,
         chunk_ms=1000,
         overlap_ms=200,
     )
@@ -251,6 +257,7 @@ def test_oldest_queued_chunk_is_dropped_when_asr_falls_behind(
         pre_roll_ms=0,
         hangover_ms=32,
         min_speech_ms=32,
+        segment_pause_ms=512,
         chunk_ms=100,
         overlap_ms=20,
     )
@@ -300,3 +307,115 @@ def test_frames_sent_in_small_pieces_are_reassembled_into_vad_windows() -> None:
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
     assert partials
     assert len(asr.calls) >= 1
+
+
+def test_pause_shorter_than_threshold_keeps_the_segment_and_long_pause_finalizes_it() -> None:
+    asr = FakeASR(texts=["Первая часть.", "Вторая часть.", "Третья часть.", "Четвёртая часть."])
+    config = AudioConfig(
+        vad_window_ms=32,
+        pre_roll_ms=0,
+        hangover_ms=32,
+        min_speech_ms=32,
+        segment_pause_ms=1200,
+        chunk_ms=500,
+        overlap_ms=100,
+    )
+    with audio_session(asr=asr, config=config) as (_, socket, _):
+        send_audio(socket, pcm16_tone(300))
+        send_audio(socket, pcm16_silence(500))
+        send_audio(socket, pcm16_tone(300))
+        send_audio(socket, pcm16_silence(1400))
+        send_audio(socket, pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
+    partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
+
+    # The 500 ms pause did not split the first two speech runs; the 1400 ms
+    # pause did, so the final tone is a second segment.
+    assert len(finals) == 2
+    first, second = finals
+    assert first.segment_id != second.segment_id
+    assert first.start_ms < second.start_ms
+    assert any(partial.segment_id == first.segment_id for partial in partials)
+    assert any(partial.segment_id == second.segment_id for partial in partials)
+
+
+def test_session_stop_finalizes_current_speech_before_session_ended() -> None:
+    asr = FakeASR(text="Последняя фраза.")
+    with audio_session(asr=asr) as (_, socket, _):
+        socket.send_bytes(pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
+    assert len(finals) == 1
+    assert finals[0].text == "Последняя фраза."
+    assert isinstance(events[-1], SessionEndedEvent)
+    assert events[-2] is finals[0]
+
+
+def test_overlapping_chunks_do_not_duplicate_words_in_the_final_text() -> None:
+    asr = FakeASR(
+        texts=[
+            "Сегодня мы разберём машинное обучение.",
+            "Машинное обучение — это раздел искусственного интеллекта.",
+            "Искусственного интеллекта и статистики.",
+        ]
+    )
+    with audio_session(asr=asr) as (_, socket, _):
+        send_audio(socket, pcm16_tone(500))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
+    partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
+    assert len(finals) == 1
+    assert finals[0].text.count("машинное обучение") == 1
+    assert finals[0].text.count("искусственного интеллекта") == 1
+    assert "статистики" in finals[0].text
+    assert partials[-1].text == finals[0].text
+
+
+def test_chunks_without_overlap_keep_every_word() -> None:
+    asr = FakeASR(texts=["Первая мысль.", "Совершенно другая тема.", "Третий вывод."])
+    with audio_session(asr=asr) as (_, socket, _):
+        send_audio(socket, pcm16_tone(500))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
+    assert len(finals) == 1
+    assert finals[0].text == "Первая мысль. Совершенно другая тема. Третий вывод."
+
+
+def test_transcript_timestamps_start_at_the_first_frame_and_never_go_backwards() -> None:
+    asr = FakeASR()
+    config = AudioConfig(
+        vad_window_ms=32,
+        pre_roll_ms=300,
+        hangover_ms=64,
+        min_speech_ms=64,
+        segment_pause_ms=512,
+        chunk_ms=200,
+        overlap_ms=50,
+    )
+    with audio_session(asr=asr, config=config) as (_, socket, _):
+        socket.send_bytes(pcm16_silence(128))
+        send_audio(socket, pcm16_tone(300))
+        send_audio(socket, pcm16_silence(700))
+        send_audio(socket, pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        events = receive_until_ended(socket)
+
+    timed = [
+        event
+        for event in events
+        if isinstance(event, (TranscriptPartialEvent, TranscriptFinalEvent))
+    ]
+    assert timed
+    assert timed[0].start_ms == 0
+    starts = [event.start_ms for event in timed]
+    assert starts == sorted(starts)
+    assert all(0 <= event.start_ms <= event.end_ms for event in timed)
