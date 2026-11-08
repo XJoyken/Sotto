@@ -421,8 +421,13 @@ same interface.
   offers a retry. Pausing recording or restoring the session leaves an in-flight answer running;
   reset and a lost socket cancel it.
 - The answer card supports copy and close, and announces updates through `aria-live`.
-- If the model lacks lecture data, it starts its answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips
-  the marker and shows an “Общий ответ” badge; copying uses the clean text.
+- The model never refuses for lack of context. Without lecture data it answers from general
+  knowledge, starting the answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips the marker and shows an
+  “Общий ответ” badge; copying uses the clean text.
+- A request with several questions is answered as numbered items. Duplicate questions are merged
+  with the note «относится к обоим». In a mixed batch, items without lecture data are marked with
+  the words «общие знания»; when no item is covered by the lecture, the whole answer starts with
+  the marker.
 - When “Авто-ответ на вопросы” is enabled, a final transcript phrase that looks like a question
   automatically sends `answer.request` with that phrase. The same question is suppressed for 10
   seconds; the setting is stored in `localStorage`.
