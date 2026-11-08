@@ -14,7 +14,6 @@ import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
 import {
   AUTO_ANSWER_DEDUP_MS,
   looksLikeQuestion,
-  normalizeQuestion,
 } from "@/lib/questionDetector"
 import {
   WebSocketSessionClient,
@@ -193,7 +192,8 @@ export function App({
   const answerEndRef = useRef<HTMLDivElement | null>(null)
   const autoAnswerEnabledRef = useRef(autoAnswerEnabled)
   const answerRef = useRef<AnswerState | null>(null)
-  const lastAutoQuestionRef = useRef<{ text: string; at: number } | null>(null)
+  const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
+  const answerRequestInFlightRef = useRef(false)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
@@ -287,6 +287,7 @@ export function App({
           setWakeLockWarning(null)
           setSlideFiles([])
           setSlideError(null)
+          answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -313,6 +314,7 @@ export function App({
           setCopied(false)
           setSlideFiles([])
           setSlideError(null)
+          answerRequestInFlightRef.current = false
           break
         case "transcript.partial":
           setTranscript((previous) =>
@@ -338,18 +340,17 @@ export function App({
           {
             const trimmed = event.text.trim()
             const lastAuto = lastAutoQuestionRef.current
-            const normalized = normalizeQuestion(trimmed)
             const now = Date.now()
             if (
               autoAnswerEnabledRef.current &&
               phaseRef.current === "active" &&
               answerRef.current?.status !== "streaming" &&
+              !answerRequestInFlightRef.current &&
               looksLikeQuestion(trimmed) &&
-              (lastAuto === null ||
-                lastAuto.text !== normalized ||
-                now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
+              (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
             ) {
-              lastAutoQuestionRef.current = { text: normalized, at: now }
+              lastAutoQuestionRef.current = { at: now }
+              answerRequestInFlightRef.current = true
               setLastAnswerRequest({ question: trimmed })
               setErrorMessage(null)
               setAnswer(null)
@@ -366,6 +367,7 @@ export function App({
           setTranscript([])
           setSlideFiles([])
           setSlideError(null)
+          answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.status === "streaming"
               ? {
@@ -377,6 +379,7 @@ export function App({
           )
           break
         case "answer.started":
+          answerRequestInFlightRef.current = false
           setAnswer({
             answerId: event.answerId,
             question: event.question,
@@ -394,6 +397,7 @@ export function App({
           )
           break
         case "answer.done":
+          answerRequestInFlightRef.current = false
           setAnswer((previous) =>
             previous?.answerId === event.answerId
               ? { ...previous, text: event.text, status: "done" }
@@ -401,6 +405,7 @@ export function App({
           )
           break
         case "error":
+          answerRequestInFlightRef.current = false
           if (event.code === "llm_failed") {
             setAnswer((previous) =>
               previous === null
@@ -505,6 +510,7 @@ export function App({
     setErrorMessage(null)
     setAnswer(null)
     setCopied(false)
+    answerRequestInFlightRef.current = true
     if (request.question === undefined) {
       client.send({ type: "answer.request" })
     } else {
@@ -519,6 +525,7 @@ export function App({
     setErrorMessage(null)
     setAnswer(null)
     setCopied(false)
+    answerRequestInFlightRef.current = true
     if (lastAnswerRequest.question === undefined) {
       client.send({ type: "answer.request" })
     } else {
@@ -599,8 +606,8 @@ export function App({
         }
         const payload = (await response.json()) as SlidesResponse
         latest = payload.files
+        setSlideFiles(latest)
       }
-      setSlideFiles(latest)
     } catch (error) {
       setSlideError(
         error instanceof Error ? error.message : "Не удалось загрузить слайды.",

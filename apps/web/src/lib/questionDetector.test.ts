@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import {
-  MAX_QUESTION_CHARS,
-  looksLikeQuestion,
-  normalizeQuestion,
-} from "./questionDetector"
+import { MAX_QUESTION_CHARS, looksLikeQuestion } from "./questionDetector"
 
 describe("looksLikeQuestion", () => {
   it("detects a question mark", () => {
@@ -31,13 +27,5 @@ describe("looksLikeQuestion", () => {
   it("rejects overly long phrases", () => {
     expect(looksLikeQuestion(`${"почему ".repeat(50)}?`)).toBe(false)
     expect(looksLikeQuestion("a".repeat(MAX_QUESTION_CHARS + 1))).toBe(false)
-  })
-})
-
-describe("normalizeQuestion", () => {
-  it("normalizes case and punctuation for deduplication", () => {
-    expect(normalizeQuestion("  Почему, небо голубое?! ")).toBe(
-      "почему небо голубое",
-    )
   })
 })

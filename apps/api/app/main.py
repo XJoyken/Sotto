@@ -6,7 +6,6 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from time import perf_counter
-from typing import Any
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -34,6 +33,7 @@ from app.events import (
     SessionStopEvent,
     client_event_adapter,
 )
+from app.gemini_llm import SLIDES_PROMPT_HEADER
 from app.llm import LLMProvider
 from app.logging import configure_logging
 from app.pipeline import AudioPipeline, VADFactory
@@ -49,6 +49,17 @@ logger = logging.getLogger(__name__)
 class HealthResponse(BaseModel):
     status: str
     version: str
+
+
+class SlideFileResponse(BaseModel):
+    id: str
+    name: str
+    size: int
+    chars: int
+
+
+class SlidesResponseModel(BaseModel):
+    files: list[SlideFileResponse]
 
 
 class EventSink:
@@ -132,18 +143,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="Сессия не найдена.")
         return session
 
-    @app.get("/api/slides")
-    def list_slides(
-        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> dict[str, Any]:
-        session = require_session(x_session_id)
-        return _slides_payload(session.slides.files)
-
-    @app.post("/api/slides")
+    @app.post("/api/slides", response_model=SlidesResponseModel)
     async def upload_slide(
         request: Request,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> dict[str, Any]:
+    ) -> SlidesResponseModel:
         session = require_session(x_session_id)
         filename = unquote(request.headers.get("x-filename", ""))
         if not filename:
@@ -163,11 +167,11 @@ def create_app(
         session_manager.touch(session.session_id)
         return _slides_payload(session.slides.files)
 
-    @app.delete("/api/slides/{file_id}")
+    @app.delete("/api/slides/{file_id}", response_model=SlidesResponseModel)
     def delete_slide(
         file_id: str,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> dict[str, Any]:
+    ) -> SlidesResponseModel:
         session = require_session(x_session_id)
         if not session.slides.remove(file_id):
             raise HTTPException(status_code=404, detail="Файл не найден.")
@@ -392,7 +396,7 @@ def create_app(
                     slides_excerpt = session.slides.prompt_excerpt() if session is not None else ""
                     if slides_excerpt:
                         lecture_context = (
-                            f"{lecture_context}\n\nСлайды лекции:\n{slides_excerpt}"
+                            f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{slides_excerpt}"
                         ).strip()
                     transcript_excerpt = transcript.excerpt_last_minutes()
                     answer_id = uuid4().hex
@@ -594,18 +598,18 @@ def _error(*, code: ErrorCode, message: str, recoverable: bool) -> ErrorEvent:
     )
 
 
-def _slides_payload(files: Sequence[SlideFile]) -> dict[str, Any]:
-    return {
-        "files": [
-            {
-                "id": file.file_id,
-                "name": file.name,
-                "size": file.size,
-                "chars": file.chars,
-            }
+def _slides_payload(files: Sequence[SlideFile]) -> SlidesResponseModel:
+    return SlidesResponseModel(
+        files=[
+            SlideFileResponse(
+                id=file.file_id,
+                name=file.name,
+                size=file.size,
+                chars=file.chars,
+            )
             for file in files
         ]
-    }
+    )
 
 
 def _not_started_error() -> ErrorEvent:

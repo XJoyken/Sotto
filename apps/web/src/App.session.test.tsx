@@ -627,6 +627,17 @@ describe("session UI with a fake SessionClient", () => {
     transcript.scrollTop = 700
     fireEvent.scroll(transcript)
 
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-2",
+        text: "Вторая фраза",
+        startMs: 3_000,
+        endMs: 4_000,
+      }),
+    )
+    expect(transcript.scrollTop).toBe(700)
+
     const down = await screen.findByRole("button", {
       name: "Прокрутить стенограмму вниз",
     })
@@ -725,6 +736,64 @@ describe("session UI with a fake SessionClient", () => {
       client.sentEvents.filter((event) => event.type === "answer.request"),
     ).toHaveLength(1)
     now.mockRestore()
+  })
+
+  it("suppresses a different auto question inside the ten-second window", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(2_000_000)
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q1",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q2",
+        text: "Как работает нейронная сеть?",
+        startMs: 3_000,
+        endMs: 4_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.filter((event) => event.type === "answer.request"),
+    ).toHaveLength(1)
+    now.mockRestore()
+  })
+
+  it("does not auto-answer while a manual request has not started yet", async () => {
+    const { client } = await renderSessionApp()
+    await startActiveSession(client)
+
+    fireEvent.change(screen.getByLabelText("Вопрос к лекции"), {
+      target: { value: "Ручной вопрос" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Ответить" }))
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-q-in-flight",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+      }),
+    )
+
+    expect(
+      client.sentEvents.filter((event) => event.type === "answer.request"),
+    ).toHaveLength(1)
+    expect(client.sentEvents.at(-1)).toEqual({
+      type: "answer.request",
+      question: "Ручной вопрос",
+    })
   })
 
   it("does not auto-answer while another answer is streaming", async () => {
