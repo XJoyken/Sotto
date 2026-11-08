@@ -3,8 +3,9 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from time import perf_counter
 from urllib.parse import quote, unquote
 from uuid import uuid4
@@ -22,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
 from app import __version__
+from app.answers import AnswerRecord, AnswerStatus
 from app.asr import ASRProvider
 from app.audio import AudioConfig, SileroVAD
 from app.config import Settings, build_asr_provider, build_llm_provider
@@ -29,6 +31,8 @@ from app.events import (
     MAX_CONTEXT_CHARS,
     AnswerDeltaEvent,
     AnswerDoneEvent,
+    AnswerHistoryEvent,
+    AnswerRecordPayload,
     AnswerRequestEvent,
     AnswerStartedEvent,
     ClientEvent,
@@ -55,8 +59,18 @@ from app.previews import LibreOfficePreviewConverter, PreviewConverter
 from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
+LLM_FAILURE_MESSAGE = "Не удалось получить ответ. Попробуйте ещё раз."
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AnswerOutcome:
+    """Finished answer attempt handed to the session history."""
+
+    status: AnswerStatus
+    text: str | None = None
+    error: str | None = None
 
 
 class HealthResponse(BaseModel):
@@ -299,6 +313,7 @@ def create_app(
             answer_task = None
 
         async def run_answer(
+            session: Session,
             answer_id: str,
             question: str,
             lecture_context: str,
@@ -306,6 +321,19 @@ def create_app(
             images: Sequence[LLMImage],
         ) -> None:
             nonlocal answer_task
+
+            def record_outcome(outcome: AnswerOutcome) -> None:
+                session.answers.add(
+                    AnswerRecord(
+                        answer_id=answer_id,
+                        question=question,
+                        status=outcome.status,
+                        text=outcome.text,
+                        error=outcome.error,
+                        created_at=resolved_clock.now(),
+                    )
+                )
+
             try:
                 await _stream_llm_answer(
                     provider=resolved_llm,
@@ -316,6 +344,7 @@ def create_app(
                     transcript_excerpt=transcript_excerpt,
                     images=images,
                     session_id=session_id or "",
+                    on_outcome=record_outcome,
                 )
             except asyncio.CancelledError:
                 raise
@@ -411,6 +440,24 @@ def create_app(
                     )
                 )
 
+        async def send_answer_history(session: Session) -> None:
+            await sink.send(
+                AnswerHistoryEvent(
+                    type="answer.history",
+                    answers=[
+                        AnswerRecordPayload(
+                            answer_id=record.answer_id,
+                            question=record.question,
+                            status=record.status,
+                            text=record.text,
+                            error=record.error,
+                            created_at=record.created_at,
+                        )
+                        for record in session.answers.records
+                    ],
+                )
+            )
+
         try:
             while True:
                 message = await websocket.receive()
@@ -501,6 +548,7 @@ def create_app(
                             restored=True,
                         )
                     )
+                    await send_answer_history(session)
                     await send_transcript_replay(session)
                     start_recording(session)
                 elif isinstance(event, SessionStopEvent):
@@ -605,6 +653,7 @@ def create_app(
                     )
                     answer_task = asyncio.create_task(
                         run_answer(
+                            session,
                             answer_id,
                             question,
                             lecture_context,
@@ -630,6 +679,7 @@ async def _stream_llm_answer(
     lecture_context: str,
     transcript_excerpt: str,
     session_id: str,
+    on_outcome: Callable[[AnswerOutcome], None],
     images: Sequence[LLMImage] = (),
 ) -> None:
     await sink.send(
@@ -677,10 +727,11 @@ async def _stream_llm_answer(
             (perf_counter() - started) * 1000,
             sum(len(part) for part in parts),
         )
+        on_outcome(AnswerOutcome(status="error", error=LLM_FAILURE_MESSAGE))
         await sink.send(
             _error(
                 code="llm_failed",
-                message="Не удалось получить ответ. Попробуйте ещё раз.",
+                message=LLM_FAILURE_MESSAGE,
                 recoverable=True,
             )
         )
@@ -700,6 +751,7 @@ async def _stream_llm_answer(
         (perf_counter() - started) * 1000,
         len(text),
     )
+    on_outcome(AnswerOutcome(status="done", text=text))
     await sink.send(
         AnswerDoneEvent(
             type="answer.done",

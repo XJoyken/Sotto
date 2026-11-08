@@ -114,6 +114,20 @@ class AnswerDoneEvent(ContractModel):
     text: str
 
 
+class AnswerRecordPayload(ContractModel):
+    answer_id: str = Field(min_length=1)
+    question: str
+    status: Literal["done", "error"]
+    text: str | None
+    error: str | None
+    created_at: datetime
+
+
+class AnswerHistoryEvent(ContractModel):
+    type: Literal["answer.history"]
+    answers: list[AnswerRecordPayload]
+
+
 class ErrorEvent(ContractModel):
     type: Literal["error"]
     code: ErrorCode
@@ -145,6 +159,7 @@ type ServerEvent = Annotated[
     | AnswerStartedEvent
     | AnswerDeltaEvent
     | AnswerDoneEvent
+    | AnswerHistoryEvent
     | ErrorEvent
     | SessionEndedEvent,
     Field(discriminator="type"),

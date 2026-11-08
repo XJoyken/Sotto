@@ -367,7 +367,7 @@ Client events currently handled: `session.start` (optional `context`, at most 40
 lecture `context`, at most 4000 characters), and `answer.request` (optional
 `question`). Server events defined by the contract: `session.started` (with `context` and
 `restored`), `session.paused`, `transcript.partial`, `transcript.final`, `answer.started`,
-`answer.delta`, `answer.done`, `error`, and `session.ended`.
+`answer.delta`, `answer.done`, `answer.history`, `error`, and `session.ended`.
 
 Session behavior:
 
@@ -376,8 +376,9 @@ Session behavior:
 - `session.stop` pauses recording: it finalizes the current phrase, stops the audio pipeline and
   returns `session.paused`. The transcript, materials and connection stay alive.
 - `session.restore` attaches to an existing session by id, returns `session.started` with
-  `restored: true` and replays every final phrase as `transcript.final`. An unknown or idle-expired
-  session returns the recoverable `session_not_found` error.
+  `restored: true`, sends the stored answer history as `answer.history`, and replays every final
+  phrase as `transcript.final`. An unknown or idle-expired session returns the recoverable
+  `session_not_found` error.
 - `session.reset` ends the current session with `session.ended` and starts a fresh one with
   `session.started`.
 - `session.context` replaces the lecture context of the current session, so context typed before
@@ -411,6 +412,11 @@ same interface.
   equals the concatenated deltas.
 - Only one answer runs per session. A second request while streaming returns
   `answer_in_progress` and leaves the first answer untouched.
+- A completed answer is stored in the lecture session with its question, raw text (including the
+  general answer marker), status and completion time. A model failure is stored with the error text
+  instead of answer text. Interrupted answers and answers cancelled by reset are not stored.
+  `answer.history` returns the stored list on restore; reset clears it, and idle expiry or a server
+  restart drops it with the session.
 - An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and
   offers a retry. Pausing recording or restoring the session leaves an in-flight answer running;
   reset and a lost socket cancel it.

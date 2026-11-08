@@ -12,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.config import Settings
 from app.events import (
     AnswerDoneEvent,
+    AnswerHistoryEvent,
     AnswerStartedEvent,
     ErrorEvent,
     ServerEvent,
@@ -214,6 +215,10 @@ def test_disconnect_keeps_the_session_and_restore_returns_its_transcript() -> No
             assert restored.context == "Тема занятия"
             assert restored.restored is True
 
+            history = receive_event(socket)
+            assert isinstance(history, AnswerHistoryEvent)
+            assert history.answers == []
+
             replayed = receive_event(socket)
             assert isinstance(replayed, TranscriptFinalEvent)
             assert replayed.segment_id == "segment-1"
@@ -362,6 +367,9 @@ def test_restore_does_not_cancel_an_in_flight_answer() -> None:
         restored = receive_event(socket)
         assert isinstance(restored, SessionStartedEvent)
         assert restored.restored is True
+
+        history = receive_event(socket)
+        assert isinstance(history, AnswerHistoryEvent)
 
         socket.send_json({"type": "answer.request", "question": "Второй вопрос"})
         follow_up = receive_event(socket)

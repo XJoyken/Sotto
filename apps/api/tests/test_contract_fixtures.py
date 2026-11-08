@@ -27,6 +27,7 @@ EXPECTED_SERVER_EVENT_TYPES = {
     "answer.started",
     "answer.delta",
     "answer.done",
+    "answer.history",
     "error",
     "session.ended",
 }
@@ -85,6 +86,32 @@ def test_client_contract_rejects_malformed_events(payload: dict[str, Any]) -> No
         {"type": "session.started", "sessionId": "example", "startedAt": "2026-01-01T10:00:00Z"},
         {"type": "session.paused", "sessionId": ""},
         {"type": "session.ended", "sessionId": "example", "durationMs": -1},
+        {
+            "type": "answer.history",
+            "answers": [
+                {
+                    "answerId": "",
+                    "question": "Вопрос",
+                    "status": "done",
+                    "text": "Ответ",
+                    "error": None,
+                    "createdAt": "2026-01-01T10:00:00Z",
+                }
+            ],
+        },
+        {
+            "type": "answer.history",
+            "answers": [
+                {
+                    "answerId": "answer-1",
+                    "question": "Вопрос",
+                    "status": "pending",
+                    "text": "Ответ",
+                    "error": None,
+                    "createdAt": "2026-01-01T10:00:00Z",
+                }
+            ],
+        },
         {"type": "error", "code": "not_a_code", "message": "x", "recoverable": True},
     ],
 )
