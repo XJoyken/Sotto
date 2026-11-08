@@ -71,6 +71,7 @@ export const transcriptFinalEventSchema = z.strictObject({
   text: z.string(),
   startMs: z.number().int().nonnegative(),
   endMs: z.number().int().nonnegative(),
+  replay: z.boolean().optional(),
 })
 
 export const answerStartedEventSchema = z.strictObject({

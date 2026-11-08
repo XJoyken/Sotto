@@ -117,6 +117,26 @@ describe("shared WebSocket contract fixtures", () => {
       }).success,
     ).toBe(false)
     expect(
+      serverEventSchema.safeParse({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Вопрос?",
+        startMs: 0,
+        endMs: 1_000,
+        replay: true,
+      }).success,
+    ).toBe(true)
+    expect(
+      serverEventSchema.safeParse({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Вопрос?",
+        startMs: 0,
+        endMs: 1_000,
+        replay: "yes",
+      }).success,
+    ).toBe(false)
+    expect(
       serverEventSchema.safeParse({ type: "session.paused", sessionId: "" }).success,
     ).toBe(false)
     expect(

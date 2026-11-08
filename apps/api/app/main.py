@@ -437,6 +437,7 @@ def create_app(
                         text=line.text,
                         start_ms=line.start_ms,
                         end_ms=line.end_ms,
+                        replay=True,
                     )
                 )
 

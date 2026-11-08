@@ -572,7 +572,7 @@ export function App({
               status: "final",
             }),
           )
-          {
+          if (!event.replay) {
             const focusedQuestion = focusQuestion(event.text)
             const lastAuto = lastAutoQuestionRef.current
             const now = Date.now()

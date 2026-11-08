@@ -285,4 +285,56 @@ describe("unanswered questions", () => {
 
     expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
   })
+
+  it("keeps replayed question phrases out of the unanswered set and counts live ones", async () => {
+    window.localStorage.setItem("sotto:session-id", "session-saved")
+    const client = new FakeSessionClient()
+    const capture = new FakeAudioCapture()
+    const wakeLock = new FakeWakeLock()
+    render(
+      <App
+        createSessionClient={() => client}
+        createAudioCapture={() => capture}
+        createWakeLock={() => wakeLock}
+      />,
+    )
+    await screen.findByText("работает")
+    act(() => client.setStatus("open"))
+    act(() =>
+      client.emit(
+        sessionStarted({ sessionId: "session-saved", restored: true }),
+      ),
+    )
+    await screen.findByText("готова")
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-replayed",
+        text: "Почему небо голубое?",
+        startMs: 1_000,
+        endMs: 2_000,
+        replay: true,
+      }),
+    )
+
+    expect(screen.queryByTestId("pending-questions-count")).not.toBeInTheDocument()
+    expect(answeredRequests(client)).toEqual([])
+    expect(screen.getByText("Почему небо голубое?")).toBeInTheDocument()
+
+    act(() =>
+      client.emit({
+        type: "transcript.final",
+        segmentId: "segment-live",
+        text: "Как работает нейронная сеть?",
+        startMs: 3_000,
+        endMs: 4_000,
+        replay: false,
+      }),
+    )
+
+    expect(screen.getByTestId("pending-questions-count")).toHaveTextContent(
+      "Вопросов без ответа: 1",
+    )
+  })
 })
