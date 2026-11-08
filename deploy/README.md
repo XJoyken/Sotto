@@ -248,8 +248,14 @@ dig +short CNAME sotto.xjoyken.dev
 cloudflared tunnel info sotto
 ```
 
-Then run the public smoke command from ticket 03 and the manual checklist in
-`.scratch/production-deploy/spec.md`.
+Run the automated public smoke from the repository root:
+
+```bash
+CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... \
+  npm run smoke:public -- --base-url https://sotto.xjoyken.dev
+```
+
+Then run the manual checklist in `.scratch/production-deploy/spec.md`.
 
 ## Troubleshooting
 

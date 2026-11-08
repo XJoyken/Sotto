@@ -68,6 +68,15 @@ Cloud Always Free VM, a Cloudflare Tunnel for `sotto.xjoyken.dev`, Cloudflare Ac
 systemd, Caddy, updates, rollback and the PC fallback. The production environment template is
 [`deploy/sotto.env.example`](./deploy/sotto.env.example).
 
+After deployment, check the public path from the repository root:
+
+```bash
+npm run smoke:public -- --base-url https://sotto.xjoyken.dev
+```
+
+With Cloudflare Access enabled, create a service token and pass
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` in the environment.
+
 ## Root commands
 
 | Command | What it does |
@@ -78,6 +87,7 @@ systemd, Caddy, updates, rollback and the PC fallback. The production environmen
 | `npm run test` | Vitest for the web app, pytest for the API. |
 | `npm run smoke:asr` | Sends a local WAV file to the real Groq ASR and prints the text and latency. |
 | `npm run smoke:llm` | Streams a real Gemini answer for a question and prints timings. |
+| `npm run smoke:public` | Checks the deployed HTTPS health endpoint and a public WebSocket session. |
 | `npm run build` | Production build of the web app (`apps/web/dist`). |
 
 Backend checks can also be run directly from `apps/api`:
