@@ -681,3 +681,72 @@ describe("unanswered questions", () => {
     ).toBeInTheDocument()
   })
 })
+
+describe("multiple questions in one phrase", () => {
+  it("lists every question from one phrase while an answer is streaming", async () => {
+    const { client } = await renderActiveSession()
+    emitTranscript(client, "segment-auto", "Почему небо голубое?")
+    startAnswer(client)
+
+    emitTranscript(
+      client,
+      "segment-multi",
+      "Как работает сеть? Что такое AlmaPay? Зачем банку сеть?",
+    )
+
+    expect(
+      screen.getByRole("button", { name: "Неотвеченные вопросы (3)" }),
+    ).toBeInTheDocument()
+    for (const question of [
+      "Как работает сеть?",
+      "Что такое AlmaPay?",
+      "Зачем банку сеть?",
+    ]) {
+      expect(
+        within(unansweredList()).getByRole("button", { name: question }),
+      ).toBeInTheDocument()
+    }
+
+    finishAnswer(client)
+  })
+
+  it("lists comma-separated questions without question marks", async () => {
+    const { client } = await renderActiveSession()
+    emitTranscript(client, "segment-auto", "Почему небо голубое?")
+    startAnswer(client)
+
+    emitTranscript(
+      client,
+      "segment-commas",
+      "почему небо голубое, как работает сеть, что такое AlmaPay",
+    )
+
+    expect(
+      screen.getByRole("button", { name: "Неотвеченные вопросы (3)" }),
+    ).toBeInTheDocument()
+
+    finishAnswer(client)
+  })
+
+  it("auto-answers the last question and lists the earlier ones", async () => {
+    const { client } = await renderActiveSession()
+
+    emitTranscript(
+      client,
+      "segment-multi-auto",
+      "Почему небо голубое? Как работает нейронная сеть?",
+    )
+
+    expect(answeredRequests(client)).toEqual([
+      { type: "answer.request", question: "Как работает нейронная сеть?" },
+    ])
+    expect(
+      screen.getByRole("button", { name: "Неотвеченные вопросы (1)" }),
+    ).toBeInTheDocument()
+    expect(
+      within(unansweredList()).getByRole("button", {
+        name: "Почему небо голубое?",
+      }),
+    ).toBeInTheDocument()
+  })
+})

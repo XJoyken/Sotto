@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   MAX_QUESTION_CHARS,
+  extractQuestions,
   focusQuestion,
   lastSentences,
   looksLikeQuestion,
@@ -102,5 +103,57 @@ describe("lastSentences", () => {
     expect(lastSentences(["Единственная фраза."])).toBe("Единственная фраза.")
     expect(lastSentences([])).toBe("")
     expect(lastSentences(["", "   "])).toBe("")
+  })
+})
+
+describe("extractQuestions", () => {
+  it("splits questions separated by question marks", () => {
+    expect(
+      extractQuestions(
+        "Почему небо голубое? Как работает сеть? Что такое AlmaPay?",
+      ),
+    ).toEqual([
+      "Почему небо голубое?",
+      "Как работает сеть?",
+      "Что такое AlmaPay?",
+    ])
+  })
+
+  it("splits comma-separated questions without question marks", () => {
+    expect(
+      extractQuestions(
+        "Почему небо голубое, как работает сеть, что такое AlmaPay",
+      ),
+    ).toEqual([
+      "Почему небо голубое",
+      "как работает сеть",
+      "что такое AlmaPay",
+    ])
+  })
+
+  it("drops a preamble before the first question", () => {
+    expect(extractQuestions("Итак, почему небо голубое?")).toEqual([
+      "почему небо голубое?",
+    ])
+  })
+
+  it("does not treat a statement with a question word as a question", () => {
+    expect(extractQuestions("Мы обсудим, как работает сеть")).toEqual([])
+  })
+
+  it("returns one question from a single-question phrase", () => {
+    expect(extractQuestions("Почему небо голубое")).toEqual([
+      "Почему небо голубое",
+    ])
+  })
+
+  it("deduplicates repeated questions", () => {
+    expect(extractQuestions("Почему небо голубое? Почему небо голубое?")).toEqual(
+      ["Почему небо голубое?"],
+    )
+  })
+
+  it("ignores ordinary lecture statements", () => {
+    expect(extractQuestions("Сегодня мы разберём машинное обучение.")).toEqual([])
   })
 })

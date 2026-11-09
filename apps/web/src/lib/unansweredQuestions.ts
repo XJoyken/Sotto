@@ -1,5 +1,7 @@
 /** Questions heard in the transcript that have not been answered yet. */
 
+import { normalizeQuestionText } from "./questionDetector"
+
 export const MAX_UNANSWERED_QUESTIONS = 10
 export const MAX_QUESTIONS_PER_REQUEST = 5
 
@@ -11,12 +13,7 @@ export const UNANSWERED_BATCH_INSTRUCTION =
  * make two questions different.
  */
 function questionKey(text: string): string {
-  return text
-    .trim()
-    .replace(/\s+/gu, " ")
-    .toLocaleLowerCase("ru-RU")
-    .replace(/[.!?…]+$/u, "")
-    .trim()
+  return normalizeQuestionText(text)
 }
 
 /** Add a question unless it is empty or already unanswered, keeping ten. */
@@ -31,6 +28,14 @@ export function addUnansweredQuestion(
   }
   const next = [...unanswered, trimmed]
   return next.slice(-MAX_UNANSWERED_QUESTIONS)
+}
+
+/** Add several questions at once, deduplicating and keeping ten. */
+export function addUnansweredQuestions(
+  unanswered: string[],
+  questions: readonly string[],
+): string[] {
+  return questions.reduce(addUnansweredQuestion, unanswered)
 }
 
 export type UnansweredAction = {

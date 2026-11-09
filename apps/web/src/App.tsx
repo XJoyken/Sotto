@@ -32,15 +32,17 @@ import {
   prepareMaterials,
 } from "@/lib/materials"
 import {
-  addUnansweredQuestion,
+  addUnansweredQuestions,
   MAX_QUESTIONS_PER_REQUEST,
   takeSelectedUnansweredBatch,
   unansweredAction,
 } from "@/lib/unansweredQuestions"
 import {
   AUTO_ANSWER_DEDUP_MS,
+  extractQuestions,
   focusQuestion,
   lastSentences,
+  normalizeQuestionText,
 } from "@/lib/questionDetector"
 import {
   WebSocketSessionClient,
@@ -225,7 +227,7 @@ type UnansweredState = {
 }
 
 type UnansweredAction =
-  | { type: "add"; question: string }
+  | { type: "addMany"; questions: string[] }
   | { type: "toggle"; question: string }
   | { type: "replace"; questions: string[] }
   | { type: "clear" }
@@ -244,8 +246,11 @@ function unansweredReducer(
   action: UnansweredAction,
 ): UnansweredState {
   switch (action.type) {
-    case "add": {
-      const questions = addUnansweredQuestion(state.questions, action.question)
+    case "addMany": {
+      const questions = addUnansweredQuestions(
+        state.questions,
+        action.questions,
+      )
       if (questions === state.questions) {
         return state
       }
@@ -685,6 +690,7 @@ export function App({
           )
           if (!event.replay) {
             const focusedQuestion = focusQuestion(event.text)
+            const extractedQuestions = extractQuestions(event.text)
             const lastAuto = lastAutoQuestionRef.current
             const now = Date.now()
             const shouldAutoAnswer =
@@ -701,8 +707,21 @@ export function App({
               setErrorMessage(null)
               setCopiedAnswerId(null)
               client.send({ type: "answer.request", question: focusedQuestion })
-            } else if (focusedQuestion !== null && !alreadyFinal) {
-              dispatchUnanswered({ type: "add", question: focusedQuestion })
+              if (!alreadyFinal) {
+                const focusedKey = normalizeQuestionText(focusedQuestion)
+                const remaining = extractedQuestions.filter(
+                  (question) =>
+                    !focusedKey.includes(normalizeQuestionText(question)),
+                )
+                if (remaining.length > 0) {
+                  dispatchUnanswered({ type: "addMany", questions: remaining })
+                }
+              }
+            } else if (!alreadyFinal && extractedQuestions.length > 0) {
+              dispatchUnanswered({
+                type: "addMany",
+                questions: extractedQuestions,
+              })
             }
           }
           break

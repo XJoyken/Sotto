@@ -673,6 +673,13 @@ def test_websocket_accepts_a_configured_origin() -> None:
     assert isinstance(started, SessionStartedEvent)
 
 
+def test_default_origins_include_the_local_caddy_origin() -> None:
+    origins = Settings().allowed_origins_list
+
+    assert "http://127.0.0.1:8080" in origins
+    assert "http://localhost:8080" in origins
+
+
 def test_health_allows_the_configured_cors_origin() -> None:
     app = create_app(
         settings=Settings(allowed_origins="http://localhost:5173"),

@@ -94,6 +94,83 @@ export function looksLikeQuestion(text: string): boolean {
   return focusQuestion(text) !== null
 }
 
+const LEADING_CONJUNCTIONS = new Set(["и", "а", "но", "или"])
+
+function startsWithQuestionWord(sentence: string): boolean {
+  const tokens = sentence.toLowerCase().match(WORD) ?? []
+  const first = tokens[0]
+  if (first === undefined) {
+    return false
+  }
+  if (LEADING_CONJUNCTIONS.has(first)) {
+    return tokens.length > 1 && SINGLE_WORDS.has(tokens[1])
+  }
+  return SINGLE_WORDS.has(first)
+}
+
+/** A stricter check for list candidates: only a real question sentence. */
+function isQuestionCandidate(sentence: string): boolean {
+  const trimmed = sentence.trim()
+  if (trimmed === "" || trimmed.length > MAX_QUESTION_CHARS) {
+    return false
+  }
+  if (trimmed.includes("?")) {
+    return true
+  }
+  const lower = trimmed.toLowerCase()
+  if (PHRASES.some((phrase) => lower.includes(phrase))) {
+    return true
+  }
+  return startsWithQuestionWord(trimmed)
+}
+
+/** Normalize a question for comparison and deduplication. */
+export function normalizeQuestionText(text: string): string {
+  return text
+    .trim()
+    .replace(/\s+/gu, " ")
+    .toLocaleLowerCase("ru-RU")
+    .replace(/[.!?…]+$/u, "")
+    .trim()
+}
+
+function questionClauses(sentence: string): string[] {
+  const clauses = sentence
+    .split(/[,;]\s*/u)
+    .map((clause) => clause.trim())
+    .filter((clause) => clause !== "")
+  if (clauses.length <= 1) {
+    return [sentence]
+  }
+  if (sentence.includes("?") || isQuestionCandidate(clauses[0] ?? "")) {
+    return clauses
+  }
+  return [sentence]
+}
+
+/**
+ * Every question sentence inside one final phrase.
+ *
+ * A phrase can carry several questions, either separated by question marks or
+ * by commas. Each one belongs in the unanswered list separately.
+ */
+export function extractQuestions(text: string): string[] {
+  const questions: string[] = []
+  for (const sentence of splitSentences(text)) {
+    for (const clause of questionClauses(sentence)) {
+      if (!isQuestionCandidate(clause)) {
+        continue
+      }
+      const key = normalizeQuestionText(clause)
+      if (questions.some((item) => normalizeQuestionText(item) === key)) {
+        continue
+      }
+      questions.push(clause)
+    }
+  }
+  return questions
+}
+
 /** Join the last ``count`` sentences across transcript phrases. */
 export function lastSentences(texts: readonly string[], count = 2): string {
   const wanted = Math.max(1, count)
