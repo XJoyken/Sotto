@@ -1,7 +1,7 @@
 """Unit tests for the Gemini adapter; the SDK client is always faked."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -9,7 +9,7 @@ import pytest
 from google.genai import errors
 
 from app.gemini_llm import SYSTEM_INSTRUCTION, GeminiLLM, build_prompt
-from app.llm import LLMError, LLMRateLimited, LLMUnavailable
+from app.llm import LLMError, LLMImage, LLMRateLimited, LLMUnavailable
 
 
 @dataclass
@@ -39,7 +39,7 @@ class FakeModels:
         self,
         *,
         model: str,
-        contents: str,
+        contents: Any,
         config: Any,
     ) -> FakeStream:
         self.calls.append({"model": model, "contents": contents, "config": config})
@@ -66,7 +66,7 @@ class FakeClient:
         self.aio = FakeAio(models=self.models)
 
 
-def collect(adapter: GeminiLLM) -> list[str]:
+def collect(adapter: GeminiLLM, images: Sequence[LLMImage] = ()) -> list[str]:
     async def scenario() -> list[str]:
         return [
             delta
@@ -74,6 +74,7 @@ def collect(adapter: GeminiLLM) -> list[str]:
                 question="Что такое машинное обучение?",
                 lecture_context="Тема: машинное обучение",
                 transcript_excerpt="[0:00] Вступление",
+                images=images,
             )
         ]
 
@@ -103,6 +104,32 @@ def test_streams_chunks_and_sends_prompt_configuration() -> None:
     assert config.thinking_config.thinking_budget == 0
 
 
+def test_images_are_sent_as_inline_parts_next_to_the_text_prompt() -> None:
+    models = FakeModels(chunks=[Chunk("Ответ.")])
+    adapter = GeminiLLM(
+        api_key="test-key",
+        model="gemini-test",
+        client=FakeClient(models=models),
+    )
+    images = [
+        LLMImage(data=b"jpeg-board", mime="image/jpeg"),
+        LLMImage(data=b"png-board", mime="image/png"),
+    ]
+
+    deltas = collect(adapter, images=images)
+
+    assert deltas == ["Ответ."]
+    contents = models.calls[0]["contents"]
+    assert isinstance(contents, list)
+    assert len(contents) == 3
+    assert isinstance(contents[0], str)
+    assert "Что такое машинное обучение?" in contents[0]
+    assert contents[1].inline_data.mime_type == "image/jpeg"
+    assert contents[1].inline_data.data == b"jpeg-board"
+    assert contents[2].inline_data.mime_type == "image/png"
+    assert contents[2].inline_data.data == b"png-board"
+
+
 def test_prompt_marks_empty_context_and_transcript() -> None:
     prompt = build_prompt("Вопрос?", "", "")
 
@@ -122,6 +149,40 @@ def test_system_instruction_requires_brief_answers_and_no_invented_slides() -> N
     assert "языке вопроса" in SYSTEM_INSTRUCTION
     assert "слайды" in SYSTEM_INSTRUCTION
     assert "НЕТ ДАННЫХ ЛЕКЦИИ:" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_requires_answering_the_question_instead_of_summarizing() -> None:
+    assert "найди сам вопрос" in SYSTEM_INSTRUCTION
+    assert "ответь именно на него" in SYSTEM_INSTRUCTION
+    assert "не пересказывай" in SYSTEM_INSTRUCTION
+    assert "не пиши конспект" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_forbids_refusals_and_requires_a_general_answer() -> None:
+    assert "не отказывайся" in SYSTEM_INSTRUCTION
+    assert "не хватает контекста" in SYSTEM_INSTRUCTION
+    assert "данных лекции не хватает" in SYSTEM_INSTRUCTION
+    assert "начни ответ" in SYSTEM_INSTRUCTION
+    assert "общий ответ" in SYSTEM_INSTRUCTION
+    assert "НЕТ ДАННЫХ ЛЕКЦИИ:" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_numbers_a_separate_answer_for_each_question() -> None:
+    assert "вопросов несколько" in SYSTEM_INSTRUCTION
+    assert "отдельным пунктом" in SYSTEM_INSTRUCTION
+    assert "пронумеруй" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_merges_duplicate_questions() -> None:
+    assert "Вопросы-дубли" in SYSTEM_INSTRUCTION
+    assert "объедини" in SYSTEM_INSTRUCTION
+    assert "относится к обоим" in SYSTEM_INSTRUCTION
+
+
+def test_system_instruction_marks_missing_lecture_data_in_batches() -> None:
+    assert "в начале всего ответа" in SYSTEM_INSTRUCTION
+    assert "смешанной пачке" in SYSTEM_INSTRUCTION
+    assert "общие знания" in SYSTEM_INSTRUCTION
 
 
 def test_rate_limit_error_is_wrapped_in_rate_limited() -> None:
@@ -206,13 +267,13 @@ def test_transport_read_error_is_wrapped_in_unavailable() -> None:
         collect(adapter)
 
 
-def test_slides_are_kept_outside_the_4000_character_lecture_limit() -> None:
-    slides = "Слайд про обучение с учителем. " * 20
-    context = "x" * 5000 + "\n\nСлайды лекции:\n" + slides
+def test_material_text_is_kept_outside_the_4000_character_lecture_limit() -> None:
+    materials_text = "Слайд про обучение с учителем. " * 20
+    context = "x" * 5000 + "\n\nСлайды лекции:\n" + materials_text
 
     prompt = build_prompt("Вопрос?", context, "стенограмма")
 
     assert "x" * 4000 in prompt
     assert "x" * 4001 not in prompt
     assert "Слайды лекции:" in prompt
-    assert slides.strip() in prompt
+    assert materials_text.strip() in prompt

@@ -17,6 +17,10 @@ LLM by default and can be switched to Gemini through the official SDK.
 Install `uv` with Homebrew (`brew install uv`) or the official installer:
 <https://docs.astral.sh/uv/getting-started/installation/>.
 
+Material previews render the first page of PDF, PPTX and DOCX through headless LibreOffice. On
+macOS install it with `brew install --cask libreoffice`. Without it uploads still work, but those
+cards have no preview image.
+
 ## Install
 
 From the repository root:
@@ -50,19 +54,50 @@ This starts both processes and streams their logs:
 
 In development Vite proxies both `/api` and the WebSocket endpoint `/ws` to the API, so the
 browser talks to a single origin (no CORS or mixed content). The home page requests
-`/api/health` and shows the API status and version returned by the real endpoint. The session
-card asks for microphone permission, opens `/ws`, starts an in-memory lecture session, sends the
-optional lecture context, and streams 16 kHz mono PCM16 frames while the session is active.
+`/api/health` and shows the API status and version returned by the real endpoint. On load it
+opens `/ws` and creates an in-memory lecture session without touching the microphone, so
+materials and questions are available before recording starts. The session id is kept in
+`localStorage`; after a reload the page restores the same session, replays the final transcript
+lines, restores the material list and lecture context, and shows when the session started.
+Context edits in the ready or paused state are sent to the session immediately, and a changed
+context is flushed before recording starts again. “Слушать лекцию” asks for
+microphone permission and streams 16 kHz mono PCM16 frames, “Остановить” pauses recording while
+keeping the lecture data, and “Сбросить сессию” asks for confirmation before starting a new lecture.
+If the saved session has expired, the client silently starts a fresh one.
 Silero VAD drops silence, the server chunks speech with a 1 s overlap, and the ASR provider
 returns `transcript.partial` events that appear in the transcript card. The default ASR provider
 is the deterministic fake; set `ASR_PROVIDER=groq` to use the real Groq Whisper adapter. A pause
 of 1.2 s or more finalizes the phrase into `transcript.final`; repeated words at chunk boundaries
-are removed. The answer card sends a typed question (or asks about the latest final phrase), can answer
-detected spoken questions automatically, and shows the streamed response from the fake LLM by
-default; set `LLM_PROVIDER=gemini` to use the real Gemini adapter. Answers that need general
-knowledge instead of lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
-scroll area. PDF/PPTX/DOCX/TXT/MD slides up to 50 MB can be added to a session. Stopping either
-process stops both (`concurrently --kill-others`).
+are removed. The question card sends a typed question, can answer detected spoken questions automatically,
+and streams the response from the fake LLM by default into the answer history below the card;
+set `LLM_PROVIDER=gemini` to use the real Gemini adapter. Questions heard while an answer is
+being prepared wait in a collapsible list “Неотвеченные вопросы (N)” under the field: up to ten
+are stored, each row shows the full question text and a checkbox, and the list expands and
+collapses from its header. Tapping a row sends only that question; checkboxes select up to five
+for one request. The action button reads “Ответить все” for up to five questions, “Ответить на
+последние 5” for a longer list, and “Ответить на N” for a selection; sent questions leave the
+list. With an empty question field “Спросить” sends the same batch as the action button, the
+checked questions when any are checked, and falls back to the last two transcript sentences when
+the list is empty. Every unanswered-question request, including a single question, carries the
+instruction to answer each question separately and numbered. The history keeps every
+answer of the session newest first, collapses older answers to their question, and restores the
+stored history after a reload; reset clears it. Answers that need general knowledge instead of
+lecture data carry an “Общий ответ” badge. The transcript has a fixed-height
+scroll area. Lecture materials accept PDF, PPTX, DOCX, TXT and MD slides plus JPEG, PNG, WebP and GIF
+board photos: up to 50 MB per file, 10 files and 150 MB per session. Materials can be added before
+recording starts, while it runs or during a pause, by dragging files onto the highlighted zone or
+through the file picker. Photos are downscaled in the browser to 1920px on the long side and
+re-encoded as JPEG at quality 0.85; a GIF keeps its first frame. Materials appear as a
+horizontally scrolling strip of compact cards: each card shows the type badge in the top-left
+corner, the thumbnail preview (the photo itself or the first page of a PDF, PPTX or DOCX rendered
+by LibreOffice at upload) and the file name below it. A long name fades at the right edge and
+scrolls to the end on hover after a short delay; it returns to the start when the pointer leaves.
+A soft red delete cross appears in the top-right corner on hover or keyboard focus and ignores
+pointer events while hidden, so a touch opens the material viewer instead of deleting. Tapping a
+card opens the fullscreen material viewer with the enlarged preview, the full file name, a close
+cross, and delete for touch screens; PDFs open in a new tab only from the explicit button in the
+viewer. Without LibreOffice uploads still succeed and the card simply shows no preview image.
+Stopping either process stops both (`concurrently --kill-others`).
 
 ## Production deployment
 
@@ -251,11 +286,12 @@ laptop awake for the duration of the lecture.
   Android Chrome can suspend microphone capture when the tab is hidden or the phone is locked.
 - If the tab becomes hidden or the phone is locked during a session, the app stops the microphone
   and explains what happened. The session stays open so the final transcript is not lost; press
-  “Остановить” when you return and start a fresh session. There is no background recording.
-- A lost WebSocket shows “Соединение потеряно” and a “Начать заново” button. Reconnection is
-  deliberately manual; there is no silent reconnect or session recovery.
+  “Остановить” when you return, then “Слушать лекцию” to continue the same session. There is no
+  background recording.
+- A lost WebSocket shows “Соединение потеряно” and a “Подключиться снова” button. The server keeps
+  the lecture session for an hour, and the client restores it by the saved session id.
 - A session is limited to 4 hours. The server sends `session_limit` and `session.ended` when the
-  limit is reached, even if only audio frames are arriving. Idle sessions are swept after 2 hours;
+  limit is reached, even if only audio frames are arriving. Idle sessions are swept after 1 hour;
   both limits are covered by tests with a controlled clock.
 
 ## Troubleshooting
@@ -267,7 +303,7 @@ laptop awake for the duration of the lecture.
 | `ASR_PROVIDER=groq` or `LLM_PROVIDER=gemini` stops the API at startup | The error names the missing variable (`GROQ_API_KEY` or `GEMINI_API_KEY`). Add it to `.env` or the environment. |
 | `rate_limited` / `llm_failed` during a long lecture | Groq and Gemini free tiers have rate limits. The session keeps running; wait a little and ask again, or reduce concurrent users. |
 | Recording stops when the screen locks or the tab is hidden | Keep the tab active and the screen on. The Wake Lock warning appears when the browser cannot hold the screen. |
-| “Соединение потеряно” | The API or tunnel went away. Press “Начать заново”; automatic reconnect is out of scope for the skeleton. |
+| “Соединение потеряно” | The API or tunnel went away. Press “Подключиться снова”; the server keeps the session for an hour and the client restores it by the saved id. |
 | API status is unavailable | Make sure `npm run dev` is running and `/api/health` responds on port 8000. |
 
 ## Walking skeleton Definition of Done
@@ -303,9 +339,9 @@ in the walking-skeleton tickets.
 │   │   │   ├── gemini_llm.py Real Gemini answer adapter
 │   │   │   ├── groq_asr.py   Real Groq Whisper adapter
 │   │   │   ├── llm.py        LLM protocol and deterministic fake
+│   │   │   ├── materials.py  In-memory material parsing and session storage
 │   │   │   ├── pipeline.py   VAD chunking, ASR queue, transcript assembly
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
-│   │   │   ├── slides.py     In-memory slide parsing and session storage
 │   │   │   ├── smoke.py      Public smoke URL/header helpers
 │   │   │   ├── transcript.py Final transcript store and 10-minute excerpt
 │   │   │   └── main.py       App factory, /api/health, /ws endpoint
@@ -334,7 +370,7 @@ in the walking-skeleton tickets.
 
 ## WebSocket contract and session lifecycle
 
-The realtime browser/server seam is `GET /ws`. Slide uploads use the REST endpoints described
+The realtime browser/server seam is `GET /ws`. Material uploads use the REST endpoints described
 below. Every JSON event has a `type` field; both sides validate events against the same shapes:
 
 - API: Pydantic discriminated unions in `apps/api/app/events.py`.
@@ -344,24 +380,36 @@ below. Every JSON event has a `type` field; both sides validate events against t
   both schemas fails CI.
 
 Client events currently handled: `session.start` (optional `context`, at most 4000 characters),
-`session.stop`, and `answer.request` (optional `question`). Server events defined by the contract:
-`session.started`, `transcript.partial`, `transcript.final`, `answer.started`, `answer.delta`,
-`answer.done`, `error`, and `session.ended`.
+`session.stop`, `session.restore` (`sessionId`), `session.reset`, `session.context` (updated
+lecture `context`, at most 4000 characters), and `answer.request` (optional
+`question`). Server events defined by the contract: `session.started` (with `context` and
+`restored`), `session.paused`, `transcript.partial`, `transcript.final`, `answer.started`,
+`answer.delta`, `answer.done`, `answer.history`, `error`, and `session.ended`.
 
 Session behavior:
 
 - `session.start` creates an in-memory session and returns `session.started` with a unique
-  `sessionId` and ISO 8601 `startedAt`.
-- `session.stop` returns `session.ended` with `durationMs` and removes the session. Starting again
-  on the same socket creates a fresh session.
-- Invalid JSON, unknown event types, a context longer than 4000 characters, and lifecycle events
-  before `session.start` return an `error` (`invalid_event`) and keep the socket open.
-- Closing the socket removes its session.
+  `sessionId`, ISO 8601 `startedAt`, the lecture `context` and `restored: false`.
+- `session.stop` pauses recording: it finalizes the current phrase, stops the audio pipeline and
+  returns `session.paused`. The transcript, materials and connection stay alive.
+- `session.restore` attaches to an existing session by id, returns `session.started` with
+  `restored: true`, sends the stored answer history as `answer.history`, and replays every final
+  phrase as `transcript.final`. An unknown or idle-expired session returns the recoverable
+  `session_not_found` error.
+- `session.reset` ends the current session with `session.ended` and starts a fresh one with
+  `session.started`.
+- `session.context` replaces the lecture context of the current session, so context typed before
+  recording or edited while paused reaches the next answer. An update before a session is attached
+  returns the recoverable `session_not_found` error.
+- Invalid JSON, unknown event types, a context longer than 4000 characters, and most lifecycle
+  events before a session exists return an `error` (`invalid_event`) and keep the socket open.
+- Closing the socket pauses the session instead of removing it.
 - The maximum session duration is 4 hours: the server sends `session_limit`, then `session.ended`,
-  and clears the session. The clock and limits are injectable, so tests advance time instead of
-  waiting.
-- A background sweeper removes sessions idle for 2 hours. Tests use a controlled clock and a short
-  sweeper interval.
+  and clears the session, including when a client tries to restore an expired session. The clock
+  and limits are injectable, so tests advance time instead of waiting.
+- A background sweeper removes sessions idle for 1 hour. Audio frames, questions, material uploads
+  and deletes, pauses and restores extend the idle deadline. Tests use a controlled clock and a
+  short sweeper interval.
 
 The browser talks to the same origin: Vite proxies `/ws` (with WebSocket support) to the API. The
 UI uses the typed `SessionClient` interface from `apps/web/src/lib/sessionClient.ts`; the real
@@ -370,8 +418,12 @@ same interface.
 
 ### Answer flow
 
-- `answer.request` with a non-empty `question` answers that question. Without a question, the
-  server falls back to the latest `transcript.final` phrase.
+- `answer.request` with a non-empty `question` answers that question. The client fills an empty
+  field with the checked unanswered questions when any are checked, otherwise the latest
+  unanswered questions up to five, one per line prefixed by the instruction to answer each
+  separately and numbered; when none are unanswered it falls back to the last two transcript
+  sentences. The server falls back to the latest `transcript.final` phrase only when the request
+  carries no question at all.
 - If there is neither a question nor a final phrase, the server returns `no_question` and never
   calls the LLM.
 - The LLM request contains the question, the lecture context (up to 4000 characters) and the
@@ -381,24 +433,62 @@ same interface.
   equals the concatenated deltas.
 - Only one answer runs per session. A second request while streaming returns
   `answer_in_progress` and leaves the first answer untouched.
-- An LLM error returns a recoverable `llm_failed`; the answer card keeps the partial text and
-  offers a retry. Stopping the session or losing the socket cancels an in-flight answer.
-- The answer card supports copy and close, and announces updates through `aria-live`.
-- If the model lacks lecture data, it starts its answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips
-  the marker and shows an “Общий ответ” badge; copying uses the clean text.
+- A completed answer is stored in the lecture session with its question, raw text (including the
+  general answer marker), status and completion time. A model failure is stored with the error text
+  instead of answer text. Interrupted answers and answers cancelled by reset are not stored.
+  `answer.history` returns the stored list on restore; reset clears it, and idle expiry or a server
+  restart drops it with the session.
+- An LLM error returns a recoverable `llm_failed` and becomes an error record: the answer history
+  keeps the question and the error text instead of answer text. A lost socket records the
+  in-flight answer as an error until the next restore replaces the history with the stored
+  history.
+- While an answer is being prepared, question phrases from new final transcript lines accumulate
+  in the collapsible unanswered list under the question field: at most ten are stored, each with
+  its full text and checkbox, and at most five are sent per press. An auto-answered question is
+  not added, and sent questions leave the list. The list clears on reset, a new session, a lost
+  connection or session expiry; a reload starts with it empty.
+- The streaming answer appears at the top of the answer history and announces deltas through
+  `aria-live`. Every finished answer shows its question, time and text, collapses to the question
+  when a newer answer arrives, expands on tap and supports copy for completed answers; error
+  records show the error text without a copy control. Copying strips the general answer marker.
+- Pausing recording leaves an in-flight answer streaming at the top of the history. Restoring the
+  session replaces the stored records with the server history; reset clears the history.
+- The model never refuses for lack of context. Without lecture data it answers from general
+  knowledge, starting the answer with `НЕТ ДАННЫХ ЛЕКЦИИ:`. The UI strips the marker and shows an
+  “Общий ответ” badge; copying uses the clean text.
+- A request with several questions is answered as numbered items. Duplicate questions are merged
+  with the note «относится к обоим». In a mixed batch, items without lecture data are marked with
+  the words «общие знания»; when no item is covered by the lecture, the whole answer starts with
+  the marker.
 - When “Авто-ответ на вопросы” is enabled, a final transcript phrase that looks like a question
   automatically sends `answer.request` with that phrase. The same question is suppressed for 10
   seconds; the setting is stored in `localStorage`.
 - The transcript scrolls inside a fixed-height window. Auto-scroll pauses when the user scrolls up,
   and a “вниз” button returns to the newest phrase.
 
-### Slide uploads
+### Material uploads
 
-- `POST /api/slides` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
-- `DELETE /api/slides/{fileId}` removes a file.
-- Supported formats: PDF, PPTX, DOCX, TXT, MD; up to 50 MB per file, 5 files and 150 MB per session.
-- Text is parsed in memory, capped at 100k characters per file and 200k per session, and included
-  in the LLM prompt under “Слайды лекции”. Files never touch disk and disappear with the session.
+- `POST /api/materials` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
+  The legacy `/api/slides` path stays as a hidden alias for pages loaded before the rename.
+- `GET /api/materials` lists the current files with `X-Session-Id`, so a restored session can rebuild
+  its materials without re-uploading. Each file reports `kind`, `mime`, `size`, parsed `chars` and
+  whether a preview exists.
+- `GET /api/materials/{fileId}/preview` returns the card preview: the image itself for a photo or
+  the PNG of the first PDF, PPTX or DOCX page rendered at upload.
+- `GET /api/materials/{fileId}/content` returns the original file body with an inline
+  `Content-Disposition`, so a PDF opens from the session without touching disk.
+- `DELETE /api/materials/{fileId}` removes a file.
+- The `/api/slides` paths stay as hidden aliases for list, upload, preview, content and delete.
+- Supported formats: PDF, PPTX, DOCX, TXT and MD documents, plus JPEG, PNG, WebP and GIF board
+  photos; up to 50 MB per file, 10 files and 150 MB per session.
+- Text material content is parsed in memory, capped at 100k characters per file and 200k per
+  session, and included in the LLM prompt under “Слайды лекции”. Photos are stored as image bytes
+  and are not parsed into text.
+- The browser downscales a photo to 1920px on the long side, re-encodes it as JPEG at quality 0.85
+  and keeps only the first frame of a GIF before upload.
+- Materials are never stored on disk and live with the session: a pause or disconnect keeps them,
+  while reset or an hour of inactivity removes them. Preview conversion writes a temporary file
+  that exists for seconds and is deleted immediately, including when conversion fails.
 
 ## CI
 

@@ -11,14 +11,23 @@ from app.events import ClientEvent, ServerEvent
 
 CONTRACTS_DIR = Path(__file__).resolve().parents[3] / "contracts"
 
-EXPECTED_CLIENT_EVENT_TYPES = {"session.start", "answer.request", "session.stop"}
+EXPECTED_CLIENT_EVENT_TYPES = {
+    "session.start",
+    "session.stop",
+    "session.restore",
+    "session.reset",
+    "session.context",
+    "answer.request",
+}
 EXPECTED_SERVER_EVENT_TYPES = {
     "session.started",
+    "session.paused",
     "transcript.partial",
     "transcript.final",
     "answer.started",
     "answer.delta",
     "answer.done",
+    "answer.history",
     "error",
     "session.ended",
 }
@@ -58,6 +67,11 @@ def test_server_fixtures_match_server_event_contract() -> None:
         {"type": "unknown.event"},
         {"type": "session.start", "context": "x" * 4001},
         {"type": "session.start", "unexpected": True},
+        {"type": "session.restore", "sessionId": ""},
+        {"type": "session.restore"},
+        {"type": "session.reset", "unexpected": True},
+        {"type": "session.context", "context": "x" * 4001},
+        {"type": "session.context"},
     ],
 )
 def test_client_contract_rejects_malformed_events(payload: dict[str, Any]) -> None:
@@ -69,7 +83,35 @@ def test_client_contract_rejects_malformed_events(payload: dict[str, Any]) -> No
     "payload",
     [
         {"type": "session.started", "sessionId": "example", "startedAt": "not-a-date"},
+        {"type": "session.started", "sessionId": "example", "startedAt": "2026-01-01T10:00:00Z"},
+        {"type": "session.paused", "sessionId": ""},
         {"type": "session.ended", "sessionId": "example", "durationMs": -1},
+        {
+            "type": "answer.history",
+            "answers": [
+                {
+                    "answerId": "",
+                    "question": "Вопрос",
+                    "status": "done",
+                    "text": "Ответ",
+                    "error": None,
+                    "createdAt": "2026-01-01T10:00:00Z",
+                }
+            ],
+        },
+        {
+            "type": "answer.history",
+            "answers": [
+                {
+                    "answerId": "answer-1",
+                    "question": "Вопрос",
+                    "status": "pending",
+                    "text": "Ответ",
+                    "error": None,
+                    "createdAt": "2026-01-01T10:00:00Z",
+                }
+            ],
+        },
         {"type": "error", "code": "not_a_code", "message": "x", "recoverable": True},
     ],
 )

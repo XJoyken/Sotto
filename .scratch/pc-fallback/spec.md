@@ -102,7 +102,8 @@ means switching hosts loses only in-memory sessions, which is acceptable for the
 - Log directory: `$HOME/Library/Logs/Sotto` (macOS), with separate API and tunnel logs, or
   `launchd`/Homebrew service logs where the supervisor provides them.
 - Caddy configuration: a Mac-specific Caddyfile (or a parameterized root) pointing at the local
-  `apps/web/dist`; it must not use the Oracle install path.
+  `apps/web/dist`; it must not use the Oracle install path. Реализовано через переменную
+  `SOTTO_WEB_ROOT` с Oracle-значением по умолчанию.
 - Keep-awake: run the fallback under `caffeinate -dimsu` or document an equivalent always-on
   setting. Closing the lid or sleeping the Mac stops the service.
 - The laptop must be plugged in and connected to reliable Wi-Fi for a lecture.

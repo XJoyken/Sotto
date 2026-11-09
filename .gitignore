@@ -28,3 +28,6 @@ dist/
 *.sqlite
 *.sqlite3
 *.log
+
+# Playwright CLI artifacts
+.playwright-cli/

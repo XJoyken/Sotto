@@ -19,7 +19,7 @@ http://:8080 {
 	}
 
 	handle {
-		root * /opt/sotto/apps/web/dist
+		root * {$SOTTO_WEB_ROOT:/opt/sotto/apps/web/dist}
 		try_files {path} /index.html
 		file_server
 	}

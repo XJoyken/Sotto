@@ -92,9 +92,11 @@ class AudioPipeline:
         transcript: SessionTranscript,
         log_transcript: bool = False,
         send_event: SendEvent,
+        time_offset_ms: int = 0,
     ) -> None:
         self._session_id = session_id
         self._config = config
+        self._time_offset_ms = max(0, time_offset_ms)
         self._vad_factory = vad_factory
         self._vad: VAD | None = None
         self._asr = asr
@@ -230,16 +232,16 @@ class AudioPipeline:
     def _emit_ready_chunks(self) -> None:
         while len(self._pending) >= self._chunk_samples * 2:
             chunk_audio = bytes(self._pending[: self._chunk_samples * 2])
-            start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
+            start_ms = self._sample_to_ms(self._pending_start_sample)
             end_sample = self._pending_start_sample + self._chunk_samples
             self._last_chunk_end_sample = max(self._last_chunk_end_sample, end_sample)
             self._enqueue_item(
                 SpeechChunk(
                     segment_id=self._segment_id,
-                    segment_start_ms=self._segment_start_sample * 1000 // self._config.sample_rate,
+                    segment_start_ms=self._sample_to_ms(self._segment_start_sample),
                     audio=chunk_audio,
                     start_ms=start_ms,
-                    end_ms=end_sample * 1000 // self._config.sample_rate,
+                    end_ms=self._sample_to_ms(end_sample),
                 )
             )
             self._chunks_emitted += 1
@@ -268,18 +270,16 @@ class AudioPipeline:
                 else len(self._pending) > self._overlap_bytes + self._min_speech_samples * 2
             )
             if should_flush:
-                start_ms = self._pending_start_sample * 1000 // self._config.sample_rate
+                start_ms = self._sample_to_ms(self._pending_start_sample)
                 end_sample = self._pending_start_sample + len(self._pending) // 2
                 self._last_chunk_end_sample = max(self._last_chunk_end_sample, end_sample)
                 self._enqueue_item(
                     SpeechChunk(
                         segment_id=self._segment_id,
-                        segment_start_ms=(
-                            self._segment_start_sample * 1000 // self._config.sample_rate
-                        ),
+                        segment_start_ms=self._sample_to_ms(self._segment_start_sample),
                         audio=bytes(self._pending),
                         start_ms=start_ms,
-                        end_ms=end_sample * 1000 // self._config.sample_rate,
+                        end_ms=self._sample_to_ms(end_sample),
                     )
                 )
             final_end_sample = max(
@@ -289,8 +289,8 @@ class AudioPipeline:
             self._enqueue_item(
                 SegmentFinalize(
                     segment_id=self._segment_id,
-                    start_ms=self._segment_start_sample * 1000 // self._config.sample_rate,
-                    end_ms=final_end_sample * 1000 // self._config.sample_rate,
+                    start_ms=self._sample_to_ms(self._segment_start_sample),
+                    end_ms=self._sample_to_ms(final_end_sample),
                 )
             )
 
@@ -472,6 +472,9 @@ class AudioPipeline:
                     end_ms=chunk.end_ms,
                 )
             )
+
+    def _sample_to_ms(self, sample: int) -> int:
+        return self._time_offset_ms + sample * 1000 // self._config.sample_rate
 
     def _vad_instance(self) -> VAD:
         if self._vad is None:

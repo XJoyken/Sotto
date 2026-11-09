@@ -2,24 +2,27 @@
 
 import pytest
 
-from app.smoke import access_headers, health_url, websocket_url
+from app.smoke import access_headers, health_url, spa_url, websocket_url
 
 
 def test_https_urls() -> None:
     base = "https://sotto.xjoyken.dev"
     assert health_url(base) == "https://sotto.xjoyken.dev/api/health"
+    assert spa_url(base) == "https://sotto.xjoyken.dev/"
     assert websocket_url(base) == "wss://sotto.xjoyken.dev/ws"
 
 
 def test_http_urls_and_trailing_slash() -> None:
     base = "http://localhost:8080/"
     assert health_url(base) == "http://localhost:8080/api/health"
+    assert spa_url(base) == "http://localhost:8080/"
     assert websocket_url(base) == "ws://localhost:8080/ws"
 
 
 def test_path_prefix_is_preserved() -> None:
     base = "https://example.test/sotto"
     assert health_url(base) == "https://example.test/sotto/api/health"
+    assert spa_url(base) == "https://example.test/sotto/"
     assert websocket_url(base) == "wss://example.test/sotto/ws"
 
 

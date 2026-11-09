@@ -35,5 +35,30 @@ def test_excerpt_contains_only_the_last_ten_minutes() -> None:
     assert "Старая фраза" not in excerpt
 
 
+def test_last_sentences_takes_the_tail_across_phrases() -> None:
+    transcript = SessionTranscript()
+    assert transcript.last_sentences() is None
+
+    transcript.add_final(line(0, "Первая фраза. Вторая фраза."))
+    transcript.add_final(line(10_000, "Третья фраза."))
+
+    assert transcript.last_sentences() == "Вторая фраза. Третья фраза."
+
+
+def test_last_sentences_keeps_punctuation_and_order() -> None:
+    transcript = SessionTranscript()
+    transcript.add_final(line(0, "Это первая. Это вторая! Это третья?"))
+
+    assert transcript.last_sentences() == "Это вторая! Это третья?"
+    assert transcript.last_sentences(count=1) == "Это третья?"
+
+
+def test_last_sentences_returns_a_single_phrase_unchanged() -> None:
+    transcript = SessionTranscript()
+    transcript.add_final(line(0, "Единственная фраза."))
+
+    assert transcript.last_sentences() == "Единственная фраза."
+
+
 def test_empty_transcript_has_an_empty_excerpt() -> None:
     assert SessionTranscript().excerpt_last_minutes() == ""

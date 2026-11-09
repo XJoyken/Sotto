@@ -5,7 +5,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
-from app.slides import SessionSlides
+from app.answers import AnswerHistory
+from app.materials import SessionMaterials
+from app.previews import LibreOfficePreviewConverter, PreviewConverter
+from app.transcript import SessionTranscript
 
 
 class Clock(Protocol):
@@ -22,7 +25,7 @@ class SystemClock:
 @dataclass(frozen=True)
 class SessionLimits:
     max_duration: timedelta = timedelta(hours=4)
-    idle_timeout: timedelta = timedelta(hours=2)
+    idle_timeout: timedelta = timedelta(hours=1)
 
 
 @dataclass
@@ -31,7 +34,9 @@ class Session:
     context: str | None
     started_at: datetime
     last_activity_at: datetime
-    slides: SessionSlides = field(default_factory=SessionSlides)
+    transcript: SessionTranscript = field(default_factory=SessionTranscript)
+    materials: SessionMaterials = field(default_factory=SessionMaterials)
+    answers: AnswerHistory = field(default_factory=AnswerHistory)
 
 
 @dataclass(frozen=True)
@@ -43,9 +48,15 @@ class EndedSession:
 class SessionManager:
     """Process-local registry of active lecture sessions."""
 
-    def __init__(self, clock: Clock, limits: SessionLimits | None = None) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        limits: SessionLimits | None = None,
+        preview_converter: PreviewConverter | None = None,
+    ) -> None:
         self._clock = clock
         self._limits = limits or SessionLimits()
+        self._preview_converter = preview_converter or LibreOfficePreviewConverter()
         self._sessions: dict[str, Session] = {}
 
     @property
@@ -59,6 +70,7 @@ class SessionManager:
             context=context,
             started_at=now,
             last_activity_at=now,
+            materials=SessionMaterials(preview_converter=self._preview_converter),
         )
         self._sessions[session.session_id] = session
         return session
@@ -69,6 +81,13 @@ class SessionManager:
     def touch(self, session_id: str) -> Session | None:
         session = self._sessions.get(session_id)
         if session is not None:
+            session.last_activity_at = self._clock.now()
+        return session
+
+    def update_context(self, session_id: str, context: str | None) -> Session | None:
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.context = context
             session.last_activity_at = self._clock.now()
         return session
 

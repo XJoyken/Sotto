@@ -6,7 +6,7 @@ WebSocket contract: binary PCM frames in, transcript events out.
 
 import logging
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,17 +22,18 @@ from app.config import Settings
 from app.events import (
     AnswerDeltaEvent,
     AnswerDoneEvent,
+    AnswerHistoryEvent,
     AnswerStartedEvent,
     ErrorEvent,
     ServerEvent,
-    SessionEndedEvent,
+    SessionPausedEvent,
     SessionStartedEvent,
     TranscriptFinalEvent,
     TranscriptPartialEvent,
     server_event_adapter,
 )
 from app.fallback import FallbackLLM
-from app.llm import FakeLLM, LLMError, LLMProvider, LLMRateLimited, LLMUnavailable
+from app.llm import FakeLLM, LLMError, LLMImage, LLMProvider, LLMRateLimited, LLMUnavailable
 from app.main import create_app
 
 
@@ -54,6 +55,7 @@ class PartialLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]:
         return self._stream()
 
@@ -98,12 +100,12 @@ def receive_event(socket: WebSocketTestSession) -> ServerEvent:
     return server_event_adapter.validate_python(socket.receive_json())
 
 
-def receive_until_ended(socket: WebSocketTestSession) -> list[ServerEvent]:
+def receive_until_paused(socket: WebSocketTestSession) -> list[ServerEvent]:
     events: list[ServerEvent] = []
     while True:
         event = receive_event(socket)
         events.append(event)
-        if isinstance(event, SessionEndedEvent):
+        if isinstance(event, SessionPausedEvent):
             return events
 
 
@@ -159,7 +161,7 @@ def test_speech_frames_produce_partial_transcripts_after_each_chunk() -> None:
     with audio_session(asr=asr) as (_, socket, _):
         send_audio(socket, pcm16_tone(608))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
@@ -188,7 +190,7 @@ def test_speech_is_chunked_with_overlap_between_chunks() -> None:
     with audio_session(asr=asr, config=short_chunks) as (_, socket, _):
         send_audio(socket, pcm16_tone(2500))
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert len(asr.calls) == 3
     first = asr.calls[0].audio
@@ -203,7 +205,7 @@ def test_silence_never_reaches_asr() -> None:
     with audio_session(asr=asr) as (_, socket, _):
         socket.send_bytes(pcm16_silence(1000))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     assert asr.calls == []
     assert not any(isinstance(event, TranscriptPartialEvent) for event in events)
@@ -215,7 +217,7 @@ def test_speech_shorter_than_minimum_is_not_sent_to_asr() -> None:
         socket.send_bytes(pcm16_tone(32))
         socket.send_bytes(pcm16_silence(100))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     assert asr.calls == []
     assert not any(isinstance(event, TranscriptPartialEvent) for event in events)
@@ -227,7 +229,7 @@ def test_lecture_context_is_passed_to_asr_as_a_truncated_prompt() -> None:
     with audio_session(asr=asr, context=context) as (_, socket, _):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert asr.prompts
     assert all(prompt == context[:800] for prompt in asr.prompts)
@@ -239,7 +241,7 @@ def test_pre_roll_keeps_audio_before_the_first_speech_window() -> None:
         socket.send_bytes(pcm16_silence(128))
         socket.send_bytes(pcm16_tone(200))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
     assert partials
@@ -278,23 +280,23 @@ def test_invalid_and_oversized_binary_frames_return_invalid_audio_and_keep_socke
 
         socket.send_bytes(b"\x00" * (64 * 1024))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     assert not any(isinstance(event, ErrorEvent) for event in events)
 
 
-def test_asr_error_is_recoverable_and_session_still_ends_cleanly() -> None:
+def test_asr_error_is_recoverable_and_the_session_still_pauses_cleanly() -> None:
     asr = FakeASR(error=RuntimeError("asr exploded"))
     with audio_session(asr=asr) as (_, socket, _):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     errors = [event for event in events if isinstance(event, ErrorEvent)]
     assert errors
     assert errors[0].code == "asr_failed"
     assert errors[0].recoverable is True
-    assert isinstance(events[-1], SessionEndedEvent)
+    assert isinstance(events[-1], SessionPausedEvent)
 
 
 def test_oldest_queued_chunk_is_dropped_when_asr_falls_behind(
@@ -316,7 +318,7 @@ def test_oldest_queued_chunk_is_dropped_when_asr_falls_behind(
     ):
         socket.send_bytes(pcm16_tone(1200))
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert len(asr.calls) <= 4
     assert len(asr.calls) < 12
@@ -334,7 +336,7 @@ def test_audio_session_does_not_create_files_on_disk(
     with audio_session(asr=asr) as (_, socket, _):
         socket.send_bytes(pcm16_tone(600))
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert asr.calls
     assert _snapshot(tmp_path) == before
@@ -351,7 +353,7 @@ def test_frames_sent_in_small_pieces_are_reassembled_into_vad_windows() -> None:
         for offset in range(0, len(speech), 334):
             socket.send_bytes(speech[offset : offset + 334])
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
     assert partials
@@ -376,7 +378,7 @@ def test_pause_shorter_than_threshold_keeps_the_segment_and_long_pause_finalizes
         send_audio(socket, pcm16_silence(1400))
         send_audio(socket, pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
@@ -391,18 +393,51 @@ def test_pause_shorter_than_threshold_keeps_the_segment_and_long_pause_finalizes
     assert any(partial.segment_id == second.segment_id for partial in partials)
 
 
-def test_session_stop_finalizes_current_speech_before_session_ended() -> None:
+def test_session_stop_finalizes_current_speech_before_session_paused() -> None:
     asr = FakeASR(text="Последняя фраза.")
     with audio_session(asr=asr) as (_, socket, _):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     assert len(finals) == 1
     assert finals[0].text == "Последняя фраза."
-    assert isinstance(events[-1], SessionEndedEvent)
+    assert isinstance(events[-1], SessionPausedEvent)
     assert events[-2] is finals[0]
+
+
+def test_restore_continues_transcript_timestamps_after_the_last_final() -> None:
+    asr = FakeASR(texts=["Первая фраза.", "Вторая фраза."])
+    with audio_session(asr=asr) as (_, socket, session_id):
+        send_audio(socket, pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        paused_events = receive_until_paused(socket)
+        first_final = next(
+            event for event in paused_events if isinstance(event, TranscriptFinalEvent)
+        )
+
+        socket.send_json({"type": "session.restore", "sessionId": session_id})
+        restored = receive_event(socket)
+        history = receive_event(socket)
+        replayed = receive_event(socket)
+        assert isinstance(restored, SessionStartedEvent)
+        assert restored.restored is True
+        assert isinstance(history, AnswerHistoryEvent)
+        assert history.answers == []
+        assert isinstance(replayed, TranscriptFinalEvent)
+        assert replayed.segment_id == first_final.segment_id
+        assert replayed.replay is True
+
+        send_audio(socket, pcm16_tone(300))
+        socket.send_json({"type": "session.stop"})
+        second_paused = receive_until_paused(socket)
+
+    second_final = next(event for event in second_paused if isinstance(event, TranscriptFinalEvent))
+    assert second_final.text == "Вторая фраза."
+    assert second_final.replay is False
+    assert second_final.start_ms >= first_final.end_ms
+    assert second_final.end_ms > second_final.start_ms
 
 
 def test_overlapping_chunks_do_not_duplicate_words_in_the_final_text() -> None:
@@ -416,7 +451,7 @@ def test_overlapping_chunks_do_not_duplicate_words_in_the_final_text() -> None:
     with audio_session(asr=asr) as (_, socket, _):
         send_audio(socket, pcm16_tone(500))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     partials = [event for event in events if isinstance(event, TranscriptPartialEvent)]
@@ -432,7 +467,7 @@ def test_chunks_without_overlap_keep_every_word() -> None:
     with audio_session(asr=asr) as (_, socket, _):
         send_audio(socket, pcm16_tone(500))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     assert len(finals) == 1
@@ -456,7 +491,7 @@ def test_transcript_timestamps_start_at_the_first_frame_and_never_go_backwards()
         send_audio(socket, pcm16_silence(700))
         send_audio(socket, pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     timed = [
         event
@@ -475,13 +510,13 @@ def test_rate_limited_asr_is_recoverable_and_the_session_continues() -> None:
     with audio_session(asr=asr) as (_, socket, _):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     errors = [event for event in events if isinstance(event, ErrorEvent)]
     assert errors
     assert errors[0].code == "rate_limited"
     assert errors[0].recoverable is True
-    assert isinstance(events[-1], SessionEndedEvent)
+    assert isinstance(events[-1], SessionPausedEvent)
 
 
 def test_unavailable_asr_is_reported_as_asr_failed() -> None:
@@ -489,13 +524,13 @@ def test_unavailable_asr_is_reported_as_asr_failed() -> None:
     with audio_session(asr=asr) as (_, socket, _):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     errors = [event for event in events if isinstance(event, ErrorEvent)]
     assert errors
     assert errors[0].code == "asr_failed"
     assert errors[0].recoverable is True
-    assert isinstance(events[-1], SessionEndedEvent)
+    assert isinstance(events[-1], SessionPausedEvent)
 
 
 def test_asr_chunk_logs_metadata_but_not_transcript_text(
@@ -508,7 +543,7 @@ def test_asr_chunk_logs_metadata_but_not_transcript_text(
     ):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     chunk_logs = [
         record.getMessage()
@@ -533,7 +568,7 @@ def test_explicit_question_streams_answer_events_in_order() -> None:
         socket.send_json({"type": "answer.request", "question": "  Что такое нейросеть?  "})
         events = receive_until_answer_done(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert isinstance(events[0], AnswerStartedEvent)
     assert events[0].question == "Что такое нейросеть?"
@@ -559,7 +594,7 @@ def test_empty_question_uses_the_last_final_transcript_phrase() -> None:
         socket.send_json({"type": "answer.request"})
         answer_events = receive_until_answer_done(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     started = answer_events[0]
     assert isinstance(started, AnswerStartedEvent)
@@ -574,7 +609,7 @@ def test_no_question_and_empty_transcript_returns_no_question_without_calling_ll
         socket.send_json({"type": "answer.request"})
         error = receive_event(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert isinstance(error, ErrorEvent)
     assert error.code == "no_question"
@@ -597,7 +632,7 @@ def test_second_answer_request_while_streaming_returns_answer_in_progress() -> N
 
         rest = receive_until_answer_done(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     assert isinstance(rest[-1], AnswerDoneEvent)
     assert len(llm.calls) == 1
@@ -611,13 +646,13 @@ def test_llm_error_is_recoverable_and_the_session_stays_active() -> None:
         started = receive_event(socket)
         error = receive_event(socket)
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     assert isinstance(started, AnswerStartedEvent)
     assert isinstance(error, ErrorEvent)
     assert error.code == "llm_failed"
     assert error.recoverable is True
-    assert isinstance(events[-1], SessionEndedEvent)
+    assert isinstance(events[-1], SessionPausedEvent)
     assert len(llm.calls) == 1
 
 
@@ -632,7 +667,7 @@ def test_answer_logs_timings_and_characters_but_not_text(
         socket.send_json({"type": "answer.request", "question": "Вопрос"})
         receive_until_answer_done(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     logs = [
         record.getMessage()
@@ -665,7 +700,7 @@ def test_final_end_ms_is_not_before_the_last_partial_end() -> None:
         send_audio(socket, pcm16_silence(700))
         events = receive_until_final(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     final = events[-1]
     assert isinstance(final, TranscriptFinalEvent)
@@ -688,7 +723,7 @@ def test_log_transcript_flag_logs_asr_text_only_when_enabled(
     ):
         socket.send_bytes(pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     transcript_logs = [
         record.getMessage()
@@ -713,7 +748,7 @@ def test_short_tail_after_the_overlap_is_not_sent_to_asr() -> None:
     with audio_session(asr=asr, config=config) as (_, socket, _):
         send_audio(socket, pcm16_tone(300))
         socket.send_json({"type": "session.stop"})
-        events = receive_until_ended(socket)
+        events = receive_until_paused(socket)
 
     finals = [event for event in events if isinstance(event, TranscriptFinalEvent)]
     assert len(asr.calls) == 1
@@ -729,7 +764,7 @@ def test_answer_uses_the_fallback_chain_when_the_primary_is_rate_limited() -> No
         socket.send_json({"type": "answer.request", "question": "Вопрос"})
         events = receive_until_answer_done(socket)
         socket.send_json({"type": "session.stop"})
-        receive_until_ended(socket)
+        receive_until_paused(socket)
 
     done = events[-1]
     assert isinstance(done, AnswerDoneEvent)
@@ -751,13 +786,13 @@ def test_all_llm_models_failing_returns_llm_failed_and_keeps_the_session() -> No
         started = receive_event(socket)
         error = receive_event(socket)
         socket.send_json({"type": "session.stop"})
-        ended = receive_until_ended(socket)
+        paused = receive_until_paused(socket)
 
     assert isinstance(started, AnswerStartedEvent)
     assert isinstance(error, ErrorEvent)
     assert error.code == "llm_failed"
     assert error.recoverable is True
-    assert isinstance(ended[-1], SessionEndedEvent)
+    assert isinstance(paused[-1], SessionPausedEvent)
 
 
 def test_llm_failure_after_a_partial_delta_keeps_the_partial_text() -> None:
@@ -767,7 +802,7 @@ def test_llm_failure_after_a_partial_delta_keeps_the_partial_text() -> None:
         delta = receive_event(socket)
         error = receive_event(socket)
         socket.send_json({"type": "session.stop"})
-        ended = receive_until_ended(socket)
+        paused = receive_until_paused(socket)
 
     assert isinstance(started, AnswerStartedEvent)
     assert isinstance(delta, AnswerDeltaEvent)
@@ -775,4 +810,4 @@ def test_llm_failure_after_a_partial_delta_keeps_the_partial_text() -> None:
     assert isinstance(error, ErrorEvent)
     assert error.code == "llm_failed"
     assert error.recoverable is True
-    assert isinstance(ended[-1], SessionEndedEvent)
+    assert isinstance(paused[-1], SessionPausedEvent)

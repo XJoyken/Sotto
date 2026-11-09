@@ -3,17 +3,26 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from time import perf_counter
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
 from app import __version__
+from app.answers import AnswerOutcome, AnswerRecord
 from app.asr import ASRProvider
 from app.audio import AudioConfig, SileroVAD
 from app.config import Settings, build_asr_provider, build_llm_provider
@@ -21,27 +30,35 @@ from app.events import (
     MAX_CONTEXT_CHARS,
     AnswerDeltaEvent,
     AnswerDoneEvent,
+    AnswerHistoryEvent,
+    AnswerRecordPayload,
     AnswerRequestEvent,
     AnswerStartedEvent,
     ClientEvent,
     ErrorCode,
     ErrorEvent,
     ServerEvent,
+    SessionContextEvent,
     SessionEndedEvent,
+    SessionPausedEvent,
+    SessionResetEvent,
+    SessionRestoreEvent,
     SessionStartedEvent,
     SessionStartEvent,
     SessionStopEvent,
+    TranscriptFinalEvent,
     client_event_adapter,
 )
-from app.gemini_llm import SLIDES_PROMPT_HEADER
-from app.llm import LLMProvider
+from app.gemini_llm import MATERIALS_PROMPT_HEADER
+from app.llm import LLMImage, LLMProvider
 from app.logging import configure_logging
+from app.materials import MAX_FILE_BYTES, MaterialError, MaterialFile, MaterialKind
 from app.pipeline import AudioPipeline, VADFactory
+from app.previews import LibreOfficePreviewConverter, PreviewConverter
 from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
-from app.slides import MAX_FILE_BYTES, SlideError, SlideFile
-from app.transcript import SessionTranscript
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
+LLM_FAILURE_MESSAGE = "Не удалось получить ответ. Попробуйте ещё раз."
 
 logger = logging.getLogger(__name__)
 
@@ -51,15 +68,18 @@ class HealthResponse(BaseModel):
     version: str
 
 
-class SlideFileResponse(BaseModel):
+class MaterialFileResponse(BaseModel):
     id: str
     name: str
     size: int
+    kind: MaterialKind
+    mime: str
     chars: int
+    has_preview: bool
 
 
-class SlidesResponseModel(BaseModel):
-    files: list[SlideFileResponse]
+class MaterialsResponseModel(BaseModel):
+    files: list[MaterialFileResponse]
 
 
 class EventSink:
@@ -84,6 +104,7 @@ def create_app(
     asr_provider: ASRProvider | None = None,
     llm_provider: LLMProvider | None = None,
     audio_config: AudioConfig | None = None,
+    preview_converter: PreviewConverter | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else Settings()
     configure_logging(resolved_settings.log_level)
@@ -97,7 +118,14 @@ def create_app(
         llm_provider if llm_provider is not None else build_llm_provider(resolved_settings)
     )
     resolved_audio_config = audio_config if audio_config is not None else AudioConfig()
-    session_manager = SessionManager(clock=resolved_clock, limits=limits)
+    resolved_preview_converter = (
+        preview_converter if preview_converter is not None else LibreOfficePreviewConverter()
+    )
+    session_manager = SessionManager(
+        clock=resolved_clock,
+        limits=limits,
+        preview_converter=resolved_preview_converter,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -130,6 +158,7 @@ def create_app(
     app.state.asr_provider = resolved_asr
     app.state.llm_provider = resolved_llm
     app.state.vad_factory = resolved_vad_factory
+    app.state.preview_converter = resolved_preview_converter
 
     @app.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -143,11 +172,22 @@ def create_app(
             raise HTTPException(status_code=404, detail="Сессия не найдена.")
         return session
 
-    @app.post("/api/slides", response_model=SlidesResponseModel)
-    async def upload_slide(
+    def require_material(session: Session, file_id: str) -> MaterialFile:
+        file = session.materials.get(file_id)
+        if file is None:
+            raise HTTPException(status_code=404, detail="Файл не найден.")
+        return file
+
+    @app.post("/api/materials", response_model=MaterialsResponseModel)
+    @app.post(
+        "/api/slides",
+        response_model=MaterialsResponseModel,
+        include_in_schema=False,
+    )
+    async def upload_material(
         request: Request,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> SlidesResponseModel:
+    ) -> MaterialsResponseModel:
         session = require_session(x_session_id)
         filename = unquote(request.headers.get("x-filename", ""))
         if not filename:
@@ -160,23 +200,86 @@ def create_app(
             data.extend(chunk)
 
         try:
-            session.slides.add(filename, bytes(data))
-        except SlideError as exc:
+            stored = session.materials.add(filename, bytes(data))
+        except MaterialError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
         session_manager.touch(session.session_id)
-        return _slides_payload(session.slides.files)
+        logger.info(
+            "material upload session=%s file=%s kind=%s mime=%s size=%d chars=%d files=%d",
+            session.session_id,
+            stored.name,
+            stored.kind,
+            stored.mime,
+            stored.size,
+            stored.chars,
+            len(session.materials.files),
+        )
+        return _materials_payload(session.materials.files)
 
-    @app.delete("/api/slides/{file_id}", response_model=SlidesResponseModel)
-    def delete_slide(
+    @app.get("/api/materials", response_model=MaterialsResponseModel)
+    @app.get(
+        "/api/slides",
+        response_model=MaterialsResponseModel,
+        include_in_schema=False,
+    )
+    def list_materials(
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> MaterialsResponseModel:
+        session = require_session(x_session_id)
+        return _materials_payload(session.materials.files)
+
+    @app.get("/api/materials/{file_id}/preview")
+    @app.get(
+        "/api/slides/{file_id}/preview",
+        include_in_schema=False,
+    )
+    def material_preview(
         file_id: str,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
-    ) -> SlidesResponseModel:
+    ) -> Response:
         session = require_session(x_session_id)
-        if not session.slides.remove(file_id):
+        file = require_material(session, file_id)
+        if file.kind == "photo":
+            return Response(content=file.data, media_type=file.mime)
+        if file.preview is not None:
+            return Response(content=file.preview, media_type="image/png")
+        raise HTTPException(status_code=404, detail="Превью материала недоступно.")
+
+    @app.get("/api/materials/{file_id}/content")
+    @app.get(
+        "/api/slides/{file_id}/content",
+        include_in_schema=False,
+    )
+    def material_content(
+        file_id: str,
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> Response:
+        session = require_session(x_session_id)
+        file = require_material(session, file_id)
+        return Response(
+            content=file.data,
+            media_type=file.mime,
+            headers={
+                "Content-Disposition": f"inline; filename*=UTF-8''{quote(file.name)}",
+            },
+        )
+
+    @app.delete("/api/materials/{file_id}", response_model=MaterialsResponseModel)
+    @app.delete(
+        "/api/slides/{file_id}",
+        response_model=MaterialsResponseModel,
+        include_in_schema=False,
+    )
+    def delete_material(
+        file_id: str,
+        x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+    ) -> MaterialsResponseModel:
+        session = require_session(x_session_id)
+        if not session.materials.remove(file_id):
             raise HTTPException(status_code=404, detail="Файл не найден.")
         session_manager.touch(session.session_id)
-        return _slides_payload(session.slides.files)
+        return _materials_payload(session.materials.files)
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -188,7 +291,6 @@ def create_app(
         sink = EventSink(websocket)
         session_id: str | None = None
         pipeline: AudioPipeline | None = None
-        transcript: SessionTranscript | None = None
         answer_task: asyncio.Task[None] | None = None
 
         async def stop_answer() -> None:
@@ -201,12 +303,25 @@ def create_app(
             answer_task = None
 
         async def run_answer(
+            session: Session,
             answer_id: str,
             question: str,
             lecture_context: str,
             transcript_excerpt: str,
+            images: Sequence[LLMImage],
         ) -> None:
             nonlocal answer_task
+
+            def record_outcome(outcome: AnswerOutcome) -> None:
+                session.answers.add(
+                    AnswerRecord.from_outcome(
+                        answer_id=answer_id,
+                        question=question,
+                        outcome=outcome,
+                        created_at=resolved_clock.now(),
+                    )
+                )
+
             try:
                 await _stream_llm_answer(
                     provider=resolved_llm,
@@ -215,7 +330,9 @@ def create_app(
                     question=question,
                     lecture_context=lecture_context,
                     transcript_excerpt=transcript_excerpt,
+                    images=images,
                     session_id=session_id or "",
+                    on_outcome=record_outcome,
                 )
             except asyncio.CancelledError:
                 raise
@@ -230,22 +347,57 @@ def create_app(
             finally:
                 answer_task = None
 
-        async def end_session_for_limit() -> None:
-            nonlocal session_id, pipeline, transcript
-            await stop_answer()
+        async def stop_pipeline() -> None:
+            nonlocal pipeline
             if pipeline is not None:
                 await pipeline.stop()
                 pipeline = None
-            ended = session_manager.end(session_id) if session_id is not None else None
-            session_id = None
-            transcript = None
+
+        def cancel_pipeline() -> None:
+            nonlocal pipeline
+            if pipeline is not None:
+                pipeline.cancel()
+                pipeline = None
+
+        def start_recording(session: Session) -> None:
+            nonlocal pipeline
+            pipeline = AudioPipeline(
+                session_id=session.session_id,
+                config=resolved_audio_config,
+                vad_factory=resolved_vad_factory,
+                asr=resolved_asr,
+                context=session.context,
+                transcript=session.transcript,
+                log_transcript=resolved_settings.log_transcript,
+                send_event=sink.send,
+                time_offset_ms=session.transcript.last_end_ms,
+            )
+            pipeline.start()
+
+        async def start_new_session(context: str | None) -> Session:
+            nonlocal session_id
+            session = session_manager.start(context)
+            session_id = session.session_id
             await sink.send(
-                _error(
-                    code="session_limit",
-                    message="Максимальная длительность сессии — 4 часа.",
-                    recoverable=False,
+                SessionStartedEvent(
+                    type="session.started",
+                    session_id=session.session_id,
+                    started_at=session.started_at,
+                    context=session.context,
+                    restored=False,
                 )
             )
+            start_recording(session)
+            return session
+
+        async def end_session_for_limit(session: Session) -> None:
+            nonlocal session_id
+            await stop_answer()
+            await stop_pipeline()
+            if session_id == session.session_id:
+                session_id = None
+            ended = session_manager.end(session.session_id)
+            await sink.send(_session_limit_error())
             if ended is not None:
                 await sink.send(
                     SessionEndedEvent(
@@ -255,19 +407,54 @@ def create_app(
                     )
                 )
 
+        async def detach_missing_session() -> None:
+            nonlocal session_id
+            if session_id is None:
+                return
+            if session_manager.get(session_id) is not None:
+                return
+            cancel_pipeline()
+            session_id = None
+
+        async def send_transcript_replay(session: Session) -> None:
+            for line in session.transcript.final_lines:
+                await sink.send(
+                    TranscriptFinalEvent(
+                        type="transcript.final",
+                        segment_id=line.segment_id,
+                        text=line.text,
+                        start_ms=line.start_ms,
+                        end_ms=line.end_ms,
+                        replay=True,
+                    )
+                )
+
+        async def send_answer_history(session: Session) -> None:
+            await sink.send(
+                AnswerHistoryEvent(
+                    type="answer.history",
+                    answers=[
+                        AnswerRecordPayload.from_record(record)
+                        for record in session.answers.records
+                    ],
+                )
+            )
+
         try:
             while True:
                 message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
                     break
 
+                await detach_missing_session()
+                if session_id is not None:
+                    session = session_manager.get(session_id)
+                    if session is not None and session_manager.is_over_duration_limit(session):
+                        await end_session_for_limit(session)
+                        continue
+
                 raw_bytes = message.get("bytes")
                 if raw_bytes is not None:
-                    if session_id is not None:
-                        session = session_manager.get(session_id)
-                        if session is not None and session_manager.is_over_duration_limit(session):
-                            await end_session_for_limit()
-                            continue
                     await _handle_audio_frame(
                         raw_bytes,
                         sink=sink,
@@ -303,14 +490,6 @@ def create_app(
                     await sink.send(_validation_error_event(exc))
                     continue
 
-                if session_id is not None:
-                    session = session_manager.get(session_id)
-                    if session is None:
-                        session_id = None
-                    elif session_manager.is_over_duration_limit(session):
-                        await end_session_for_limit()
-                        continue
-
                 if isinstance(event, SessionStartEvent):
                     if session_id is not None:
                         await sink.send(
@@ -321,50 +500,89 @@ def create_app(
                             )
                         )
                         continue
-                    session = session_manager.start(event.context)
+                    await start_new_session(event.context)
+                elif isinstance(event, SessionRestoreEvent):
+                    if session_id is not None and session_id != event.session_id:
+                        await sink.send(
+                            _error(
+                                code="invalid_event",
+                                message="К этой сессии уже подключено другое соединение.",
+                                recoverable=True,
+                            )
+                        )
+                        continue
+                    session = session_manager.get(event.session_id)
+                    if session is None:
+                        await sink.send(_session_not_found_error())
+                        continue
+                    if session_manager.is_over_duration_limit(session):
+                        await end_session_for_limit(session)
+                        continue
+                    await stop_pipeline()
+                    session_manager.touch(session.session_id)
                     session_id = session.session_id
-                    transcript = SessionTranscript()
                     await sink.send(
                         SessionStartedEvent(
                             type="session.started",
                             session_id=session.session_id,
                             started_at=session.started_at,
+                            context=session.context,
+                            restored=True,
                         )
                     )
-                    pipeline = AudioPipeline(
-                        session_id=session.session_id,
-                        config=resolved_audio_config,
-                        vad_factory=resolved_vad_factory,
-                        asr=resolved_asr,
-                        context=event.context,
-                        transcript=transcript,
-                        log_transcript=resolved_settings.log_transcript,
-                        send_event=sink.send,
-                    )
-                    pipeline.start()
+                    await send_answer_history(session)
+                    await send_transcript_replay(session)
+                    start_recording(session)
                 elif isinstance(event, SessionStopEvent):
                     if session_id is None:
                         await sink.send(_not_started_error())
                         continue
-                    await stop_answer()
-                    if pipeline is not None:
-                        await pipeline.stop()
-                        pipeline = None
-                    ended = session_manager.end(session_id)
-                    session_id = None
-                    transcript = None
-                    if ended is None:
+                    await stop_pipeline()
+                    session_manager.touch(session_id)
+                    session = session_manager.get(session_id)
+                    if session is None:
+                        session_id = None
                         await sink.send(_not_started_error())
                         continue
                     await sink.send(
-                        SessionEndedEvent(
-                            type="session.ended",
-                            session_id=ended.session.session_id,
-                            duration_ms=ended.duration_ms,
+                        SessionPausedEvent(
+                            type="session.paused",
+                            session_id=session.session_id,
                         )
                     )
+                elif isinstance(event, SessionContextEvent):
+                    if session_id is None:
+                        await sink.send(_session_not_found_error())
+                        continue
+                    session = session_manager.update_context(session_id, event.context or None)
+                    if session is None:
+                        session_id = None
+                        await sink.send(_session_not_found_error())
+                        continue
+                elif isinstance(event, SessionResetEvent):
+                    if session_id is None:
+                        await sink.send(_not_started_error())
+                        continue
+                    await stop_answer()
+                    await stop_pipeline()
+                    ended = session_manager.end(session_id)
+                    session_id = None
+                    if ended is not None:
+                        await sink.send(
+                            SessionEndedEvent(
+                                type="session.ended",
+                                session_id=ended.session.session_id,
+                                duration_ms=ended.duration_ms,
+                            )
+                        )
+                    await start_new_session(None)
                 elif isinstance(event, AnswerRequestEvent):
-                    if session_id is None or transcript is None:
+                    if session_id is None:
+                        await sink.send(_not_started_error())
+                        continue
+                    session = session_manager.get(session_id)
+                    if session is None:
+                        session_id = None
                         await sink.send(_not_started_error())
                         continue
                     if answer_task is not None and not answer_task.done():
@@ -380,7 +598,7 @@ def create_app(
                     session_manager.touch(session_id)
                     question = (event.question or "").strip()
                     if not question:
-                        question = transcript.last_final_text() or ""
+                        question = session.transcript.last_sentences() or ""
                     if not question:
                         await sink.send(
                             _error(
@@ -391,42 +609,45 @@ def create_app(
                         )
                         continue
 
-                    session = session_manager.get(session_id)
-                    lecture_context = (session.context or "") if session is not None else ""
-                    slides_excerpt = session.slides.prompt_excerpt() if session is not None else ""
-                    if slides_excerpt:
+                    lecture_context = session.context or ""
+                    materials_excerpt = session.materials.prompt_excerpt()
+                    if materials_excerpt:
                         lecture_context = (
-                            f"{lecture_context}\n\n{SLIDES_PROMPT_HEADER}\n{slides_excerpt}"
+                            f"{lecture_context}\n\n{MATERIALS_PROMPT_HEADER}\n{materials_excerpt}"
                         ).strip()
-                    transcript_excerpt = transcript.excerpt_last_minutes()
+                    transcript_excerpt = session.transcript.excerpt_last_minutes()
+                    images = tuple(
+                        LLMImage(data=file.data, mime=file.mime)
+                        for file in session.materials.photos
+                    )
                     answer_id = uuid4().hex
                     logger.info(
                         "answer request session=%s answer=%s provider=%s model=%s "
-                        "question_chars=%d excerpt_chars=%d",
+                        "question_chars=%d excerpt_chars=%d material_chars=%d photos=%d",
                         session_id,
                         answer_id,
                         resolved_llm.provider_name,
                         resolved_llm.model,
                         len(question),
                         len(transcript_excerpt),
+                        len(materials_excerpt),
+                        len(images),
                     )
                     answer_task = asyncio.create_task(
                         run_answer(
+                            session,
                             answer_id,
                             question,
                             lecture_context,
                             transcript_excerpt,
+                            images,
                         )
                     )
         except WebSocketDisconnect:
             pass
         finally:
             await stop_answer()
-            if pipeline is not None:
-                pipeline.cancel()
-            if session_id is not None:
-                session_manager.end(session_id)
-            transcript = None
+            cancel_pipeline()
 
     return app
 
@@ -440,6 +661,8 @@ async def _stream_llm_answer(
     lecture_context: str,
     transcript_excerpt: str,
     session_id: str,
+    on_outcome: Callable[[AnswerOutcome], None],
+    images: Sequence[LLMImage] = (),
 ) -> None:
     await sink.send(
         AnswerStartedEvent(
@@ -456,6 +679,7 @@ async def _stream_llm_answer(
         question=question,
         lecture_context=lecture_context,
         transcript_excerpt=transcript_excerpt,
+        images=images,
     )
     try:
         async for delta in stream:
@@ -485,10 +709,11 @@ async def _stream_llm_answer(
             (perf_counter() - started) * 1000,
             sum(len(part) for part in parts),
         )
+        on_outcome(AnswerOutcome(status="error", error=LLM_FAILURE_MESSAGE))
         await sink.send(
             _error(
                 code="llm_failed",
-                message="Не удалось получить ответ. Попробуйте ещё раз.",
+                message=LLM_FAILURE_MESSAGE,
                 recoverable=True,
             )
         )
@@ -508,6 +733,7 @@ async def _stream_llm_answer(
         (perf_counter() - started) * 1000,
         len(text),
     )
+    on_outcome(AnswerOutcome(status="done", text=text))
     await sink.send(
         AnswerDoneEvent(
             type="answer.done",
@@ -598,14 +824,17 @@ def _error(*, code: ErrorCode, message: str, recoverable: bool) -> ErrorEvent:
     )
 
 
-def _slides_payload(files: Sequence[SlideFile]) -> SlidesResponseModel:
-    return SlidesResponseModel(
+def _materials_payload(files: Sequence[MaterialFile]) -> MaterialsResponseModel:
+    return MaterialsResponseModel(
         files=[
-            SlideFileResponse(
+            MaterialFileResponse(
                 id=file.file_id,
                 name=file.name,
                 size=file.size,
+                kind=file.kind,
+                mime=file.mime,
                 chars=file.chars,
+                has_preview=file.has_preview,
             )
             for file in files
         ]
@@ -616,6 +845,22 @@ def _not_started_error() -> ErrorEvent:
     return _error(
         code="invalid_event",
         message="Сначала начните сессию.",
+        recoverable=True,
+    )
+
+
+def _session_limit_error() -> ErrorEvent:
+    return _error(
+        code="session_limit",
+        message="Максимальная длительность сессии: 4 часа.",
+        recoverable=False,
+    )
+
+
+def _session_not_found_error() -> ErrorEvent:
+    return _error(
+        code="session_not_found",
+        message="Сессия не найдена или истекла. Начните новую.",
         recoverable=True,
     )
 

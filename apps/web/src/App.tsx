@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react"
+import {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type DragEvent,
+} from "react"
 
+import { AnswerHistory, type StreamingAnswer } from "@/components/answer-history"
 import { Badge } from "@/components/ui/badge"
 import {
   Card,
@@ -8,12 +18,31 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { MaterialCard } from "@/components/material-card"
+import { UnansweredQuestions } from "@/components/unanswered-questions"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
-import { MAX_CONTEXT_CHARS } from "@/lib/contracts"
+import { MAX_CONTEXT_CHARS, type AnswerRecord } from "@/lib/contracts"
+import { responseError } from "@/lib/http"
+import {
+  MATERIAL_ACCEPT,
+  MAX_MATERIAL_FILES,
+  type MaterialFile,
+  type MaterialsResponse,
+  prepareMaterials,
+} from "@/lib/materials"
+import {
+  addUnansweredQuestions,
+  MAX_QUESTIONS_PER_REQUEST,
+  takeSelectedUnansweredBatch,
+  unansweredAction,
+} from "@/lib/unansweredQuestions"
 import {
   AUTO_ANSWER_DEDUP_MS,
-  looksLikeQuestion,
+  extractQuestions,
+  focusQuestion,
+  lastSentences,
+  normalizeQuestionText,
 } from "@/lib/questionDetector"
 import {
   WebSocketSessionClient,
@@ -32,7 +61,15 @@ type HealthState =
   | { kind: "ready"; health: HealthResponse }
   | { kind: "error"; message: string }
 
-type SessionPhase = "idle" | "connecting" | "active" | "stopping" | "ended"
+type SessionPhase =
+  | "idle"
+  | "connecting"
+  | "ready"
+  | "active"
+  | "stopping"
+  | "paused"
+  | "disconnected"
+  | "ended"
 
 type MicrophoneState = "off" | "requesting" | "on"
 
@@ -42,29 +79,6 @@ type TranscriptEntry = {
   startMs: number
   endMs: number
   status: "partial" | "final"
-}
-
-type AnswerState = {
-  answerId: string
-  question: string
-  text: string
-  status: "streaming" | "done" | "error"
-  errorMessage: string | null
-}
-
-type AnswerRequest = {
-  question?: string
-}
-
-type SlideFile = {
-  id: string
-  name: string
-  size: number
-  chars: number
-}
-
-type SlidesResponse = {
-  files: SlideFile[]
 }
 
 type AppProps = {
@@ -83,10 +97,57 @@ const connectionLabels: Record<ConnectionStatus, string> = {
 
 const phaseLabels: Record<SessionPhase, string> = {
   idle: "не начата",
-  connecting: "запускается…",
+  connecting: "подключается…",
+  ready: "готова",
   active: "активна",
-  stopping: "завершается…",
+  stopping: "приостанавливается…",
+  paused: "пауза записи",
+  disconnected: "нет связи",
   ended: "завершена",
+}
+
+const SESSION_STORAGE_KEY = "sotto:session-id"
+
+function readStoredSessionId(): string | null {
+  try {
+    return window.localStorage.getItem(SESSION_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function storeSessionId(sessionId: string): void {
+  try {
+    window.localStorage.setItem(SESSION_STORAGE_KEY, sessionId)
+  } catch {
+    // Private browsing or a storage quota error must not break the workspace.
+  }
+}
+
+function clearStoredSessionId(): void {
+  try {
+    window.localStorage.removeItem(SESSION_STORAGE_KEY)
+  } catch {
+    // Private browsing must not break reset or session expiry.
+  }
+}
+
+function isSessionAlive(phase: SessionPhase): boolean {
+  return phase === "ready" || phase === "active" || phase === "paused"
+}
+
+function formatRestoredAt(startedAt: string): string {
+  const started = new Date(startedAt)
+  if (Number.isNaN(started.getTime())) {
+    return "Сессия восстановлена."
+  }
+  const time = new Intl.DateTimeFormat("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(started)
+  const minutes = Math.max(0, Math.floor((Date.now() - started.getTime()) / 60_000))
+  const age = minutes < 1 ? "меньше минуты" : `${minutes} мин`
+  return `Сессия восстановлена: начата в ${time}, идёт ${age}.`
 }
 
 const microphoneLabels: Record<MicrophoneState, string> = {
@@ -105,32 +166,16 @@ const microphoneError =
   "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
 
 const wakeLockUnavailableMessage =
-  "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии — иначе запись остановится."
+  "Браузер не удерживает экран включённым. Не блокируйте телефон во время сессии, иначе запись остановится."
 
 const inactiveTabMessage =
-  "Вкладка стала неактивной — запись остановлена. Вернитесь на вкладку и нажмите «Остановить», затем начните новую сессию."
+  "Вкладка стала неактивной: запись остановлена. Вернитесь на вкладку, нажмите «Остановить», затем «Слушать лекцию»."
 
 function formatTimestamp(milliseconds: number): string {
   const totalSeconds = Math.floor(milliseconds / 1000)
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
   return `${minutes}:${seconds.toString().padStart(2, "0")}`
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} КБ`
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
-}
-
-async function responseError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: string }
-    return body.detail ?? `Ошибка загрузки (${response.status})`
-  } catch {
-    return `Ошибка загрузки (${response.status})`
-  }
 }
 
 function upsertTranscriptEntry(
@@ -150,6 +195,138 @@ function upsertTranscriptEntry(
   return next.sort((left, right) => left.startMs - right.startMs)
 }
 
+function prependAnswer(
+  entries: AnswerRecord[],
+  record: AnswerRecord,
+): AnswerRecord[] {
+  return [record, ...entries.filter((entry) => entry.answerId !== record.answerId)]
+}
+
+function dedupeAnswers(entries: AnswerRecord[]): AnswerRecord[] {
+  const byId = new Map<string, AnswerRecord>()
+  for (const entry of entries) {
+    byId.set(entry.answerId, entry)
+  }
+  return [...byId.values()]
+}
+
+function sortAnswersNewestFirst(entries: AnswerRecord[]): AnswerRecord[] {
+  return dedupeAnswers(entries).sort((left, right) => {
+    const leftTime = Date.parse(left.createdAt)
+    const rightTime = Date.parse(right.createdAt)
+    if (Number.isNaN(leftTime) || Number.isNaN(rightTime) || leftTime === rightTime) {
+      return 0
+    }
+    return rightTime - leftTime
+  })
+}
+
+type UnansweredState = {
+  questions: string[]
+  selected: string[]
+}
+
+type UnansweredAction =
+  | { type: "addMany"; questions: string[] }
+  | { type: "toggle"; question: string }
+  | { type: "replace"; questions: string[] }
+  | { type: "clear" }
+
+const emptyUnansweredState: UnansweredState = { questions: [], selected: [] }
+
+function retainListedQuestions(
+  selected: string[],
+  questions: string[],
+): string[] {
+  return selected.filter((question) => questions.includes(question))
+}
+
+function unansweredReducer(
+  state: UnansweredState,
+  action: UnansweredAction,
+): UnansweredState {
+  switch (action.type) {
+    case "addMany": {
+      const questions = addUnansweredQuestions(
+        state.questions,
+        action.questions,
+      )
+      if (questions === state.questions) {
+        return state
+      }
+      return {
+        questions,
+        selected: retainListedQuestions(state.selected, questions),
+      }
+    }
+    case "toggle": {
+      if (!state.questions.includes(action.question)) {
+        return state
+      }
+      if (state.selected.includes(action.question)) {
+        return {
+          ...state,
+          selected: state.selected.filter(
+            (question) => question !== action.question,
+          ),
+        }
+      }
+      if (state.selected.length >= MAX_QUESTIONS_PER_REQUEST) {
+        return state
+      }
+      return { ...state, selected: [...state.selected, action.question] }
+    }
+    case "replace":
+      return {
+        questions: action.questions,
+        selected: retainListedQuestions(state.selected, action.questions),
+      }
+    case "clear":
+      return emptyUnansweredState
+  }
+}
+
+type StreamingAnswerStore = {
+  get: () => StreamingAnswer | null
+  set: (answer: StreamingAnswer | null) => void
+  subscribe: (listener: () => void) => () => void
+}
+
+/**
+ * The store is the only stored streaming answer. Every write goes through set,
+ * which notifies the subscribed App render, so no second state copy can drift.
+ */
+function createStreamingAnswerStore(): StreamingAnswerStore {
+  let answer: StreamingAnswer | null = null
+  const listeners = new Set<() => void>()
+
+  return {
+    get: () => answer,
+    set: (next) => {
+      answer = next
+      for (const listener of listeners) {
+        listener()
+      }
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+function useStreamingAnswer() {
+  const [store] = useState(createStreamingAnswerStore)
+  const streamingAnswer = useSyncExternalStore(store.subscribe, store.get)
+  return {
+    streamingAnswer,
+    streamingAnswerStore: store,
+    setStreamingAnswer: store.set,
+  }
+}
+
 export function App({
   createSessionClient = () => new WebSocketSessionClient(),
   createAudioCapture = () => new MicrophoneAudioCapture(),
@@ -160,19 +337,31 @@ export function App({
   const [audioCapture] = useState<AudioCapture>(createAudioCapture)
   const [wakeLock] = useState<WakeLockManager>(createWakeLock)
   const [connection, setConnection] = useState<ConnectionStatus>(() => client.getStatus())
-  const [phase, setPhase] = useState<SessionPhase>("idle")
+  const [phase, setPhase] = useState<SessionPhase>("connecting")
   const [microphone, setMicrophone] = useState<MicrophoneState>("off")
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [context, setContext] = useState("")
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
   const [question, setQuestion] = useState("")
-  const [answer, setAnswer] = useState<AnswerState | null>(null)
-  const [lastAnswerRequest, setLastAnswerRequest] = useState<AnswerRequest | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [answers, setAnswers] = useState<AnswerRecord[]>([])
+  const { streamingAnswer, streamingAnswerStore, setStreamingAnswer } =
+    useStreamingAnswer()
+  const [expandedAnswerIds, setExpandedAnswerIds] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null)
+  const [answerPreparing, setAnswerPreparing] = useState(false)
+  const [unanswered, dispatchUnanswered] = useReducer(
+    unansweredReducer,
+    emptyUnansweredState,
+  )
+  const unansweredQuestions = unanswered.questions
   const [wakeLockWarning, setWakeLockWarning] = useState<string | null>(null)
   const [browserNotice, setBrowserNotice] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
+  const [restoredStartedAt, setRestoredStartedAt] = useState<string | null>(null)
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [transcriptAtBottom, setTranscriptAtBottom] = useState(true)
   const [autoAnswerEnabled, setAutoAnswerEnabled] = useState(() => {
     try {
@@ -181,26 +370,58 @@ export function App({
       return true
     }
   })
-  const [slideFiles, setSlideFiles] = useState<SlideFile[]>([])
-  const [slideError, setSlideError] = useState<string | null>(null)
-  const [uploadingSlides, setUploadingSlides] = useState(false)
+  const [materialFiles, setMaterialFiles] = useState<MaterialFile[]>([])
+  const [materialError, setMaterialError] = useState<string | null>(null)
+  const [uploadingMaterials, setUploadingMaterials] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
 
-  const phaseRef = useRef<SessionPhase>("idle")
-  const pendingStartRef = useRef<{ context?: string } | null>(null)
+  const phaseRef = useRef<SessionPhase>("connecting")
+  const sessionIdRef = useRef<string | null>(null)
+  const storedSessionIdRef = useRef<string | null>(readStoredSessionId())
+  const contextRef = useRef("")
+  const syncedContextRef = useRef("")
+  const showRestoreHintRef = useRef(true)
+  const desiredRecordingRef = useRef(false)
+  const startingRef = useRef(false)
   const captureRunningRef = useRef(false)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
-  const answerEndRef = useRef<HTMLDivElement | null>(null)
   const autoAnswerEnabledRef = useRef(autoAnswerEnabled)
-  const answerRef = useRef<AnswerState | null>(null)
   const lastAutoQuestionRef = useRef<{ at: number } | null>(null)
   const answerRequestInFlightRef = useRef(false)
+  const finalSegmentsRef = useRef(new Set<string>())
+  const materialFilesRef = useRef<MaterialFile[]>([])
+  const uploadingMaterialsRef = useRef(false)
 
   const updatePhase = useCallback((next: SessionPhase) => {
     phaseRef.current = next
     setPhase(next)
   }, [])
 
+  const recordAnswer = useCallback((record: AnswerRecord) => {
+    setAnswers((previous) => prependAnswer(previous, record))
+    setExpandedAnswerIds(new Set([record.answerId]))
+    setCopiedAnswerId(null)
+  }, [])
+
+  const clearAnswerHistory = useCallback(() => {
+    setAnswers([])
+    setExpandedAnswerIds(new Set())
+    setCopiedAnswerId(null)
+  }, [])
+
+  const clearAnswers = useCallback(() => {
+    setStreamingAnswer(null)
+    setAnswerPreparing(false)
+    answerRequestInFlightRef.current = false
+    clearAnswerHistory()
+  }, [clearAnswerHistory, setStreamingAnswer])
+
+  const clearUnansweredQuestions = useCallback(() => {
+    dispatchUnanswered({ type: "clear" })
+  }, [])
+
   const stopCapture = useCallback(() => {
+    desiredRecordingRef.current = false
     if (!captureRunningRef.current) {
       return
     }
@@ -223,16 +444,43 @@ export function App({
     [client],
   )
 
-  const sendStart = useCallback(
-    (pending: { context?: string }) => {
-      if (pending.context === undefined) {
-        client.send({ type: "session.start" })
-      } else {
-        client.send({ type: "session.start", context: pending.context })
+  const sendStart = useCallback(() => {
+    const trimmedContext = contextRef.current.trim()
+    if (trimmedContext === "") {
+      client.send({ type: "session.start" })
+    } else {
+      client.send({ type: "session.start", context: trimmedContext })
+    }
+  }, [client])
+
+  const sendContextUpdate = useCallback(
+    (value: string) => {
+      const trimmed = value.trim()
+      if (
+        sessionIdRef.current === null ||
+        syncedContextRef.current === trimmed ||
+        client.getStatus() !== "open"
+      ) {
+        return
+      }
+      try {
+        client.send({ type: "session.context", context: trimmed })
+        syncedContextRef.current = trimmed
+      } catch {
+        // The next change, reconnect, or recording start retries the update.
       }
     },
     [client],
   )
+
+  const attachSession = useCallback(() => {
+    const stored = storedSessionIdRef.current
+    if (stored !== null && stored !== "") {
+      client.send({ type: "session.restore", sessionId: stored })
+      return
+    }
+    sendStart()
+  }, [client, sendStart])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -261,61 +509,162 @@ export function App({
     return () => controller.abort()
   }, [])
 
+  const loadSessionMaterials = useCallback(async (id: string) => {
+    try {
+      const response = await fetch("/api/materials", {
+        headers: { "X-Session-Id": id },
+      })
+      if (!response.ok) {
+        return
+      }
+      const payload = (await response.json()) as { files?: MaterialFile[] }
+      if (sessionIdRef.current === id && Array.isArray(payload.files)) {
+        materialFilesRef.current = payload.files
+        setMaterialFiles(payload.files)
+      }
+    } catch {
+      // Restoring the material list is best-effort; the session stays usable.
+    }
+  }, [])
+
+  const recoverMissingSession = useCallback(() => {
+    if (sessionIdRef.current === null && storedSessionIdRef.current === null) {
+      return
+    }
+    clearStoredSessionId()
+    storedSessionIdRef.current = null
+    sessionIdRef.current = null
+    setSessionId(null)
+    setTranscript([])
+    materialFilesRef.current = []
+    setMaterialFiles([])
+    setMaterialError(null)
+    setRestoredStartedAt(null)
+    setResetConfirmOpen(false)
+    answerRequestInFlightRef.current = false
+    setAnswerPreparing(false)
+    clearUnansweredQuestions()
+    clearAnswers()
+    updatePhase("connecting")
+    if (client.getStatus() === "open") {
+      sendStart()
+    } else {
+      client.connect()
+    }
+  }, [clearAnswers, clearUnansweredQuestions, client, sendStart, updatePhase])
+
   useEffect(() => {
     const unsubscribeStatus = client.onStatusChange((status) => {
       setConnection(status)
 
-      if (status === "open" && pendingStartRef.current !== null) {
-        const pending = pendingStartRef.current
-        pendingStartRef.current = null
-        sendStart(pending)
+      if (status === "open") {
+        attachSession()
+        return
       }
 
       if (status === "closed" || status === "error") {
-        pendingStartRef.current = null
         if (
           phaseRef.current === "connecting" ||
+          phaseRef.current === "ready" ||
           phaseRef.current === "active" ||
-          phaseRef.current === "stopping"
+          phaseRef.current === "stopping" ||
+          phaseRef.current === "paused"
         ) {
           stopCapture()
-          updatePhase("idle")
-          setSessionId(null)
+          updatePhase("disconnected")
           setErrorMessage(null)
           setConnectionLost(true)
           setBrowserNotice(null)
           setWakeLockWarning(null)
-          setSlideFiles([])
-          setSlideError(null)
+          setResetConfirmOpen(false)
           answerRequestInFlightRef.current = false
-          setAnswer((previous) =>
-            previous?.status === "streaming"
-              ? {
-                  ...previous,
-                  status: "error",
-                  errorMessage: "Соединение потеряно.",
-                }
-              : previous,
-          )
+          setAnswerPreparing(false)
+          clearUnansweredQuestions()
+          const activeAnswer = streamingAnswerStore.get()
+          if (activeAnswer !== null) {
+            recordAnswer({
+              answerId: activeAnswer.answerId,
+              question: activeAnswer.question,
+              status: "error",
+              text: null,
+              error: "Соединение потеряно.",
+              createdAt: new Date().toISOString(),
+            })
+            setStreamingAnswer(null)
+          }
         }
       }
     })
 
     const unsubscribeEvents = client.onServerEvent((event) => {
       switch (event.type) {
-        case "session.started":
+        case "session.started": {
+          const previousSessionId = sessionIdRef.current
+          const serverContext = event.context ?? ""
+          const pendingContext = contextRef.current.trim()
+          const hasPendingContext =
+            event.restored &&
+            pendingContext !== syncedContextRef.current &&
+            pendingContext !== serverContext
+          sessionIdRef.current = event.sessionId
+          storedSessionIdRef.current = event.sessionId
+          storeSessionId(event.sessionId)
           setSessionId(event.sessionId)
-          updatePhase("active")
           setErrorMessage(null)
           setConnectionLost(false)
           setBrowserNotice(null)
-          setAnswer(null)
-          setLastAnswerRequest(null)
-          setCopied(false)
-          setSlideFiles([])
-          setSlideError(null)
-          answerRequestInFlightRef.current = false
+          setWakeLockWarning(null)
+          setResetConfirmOpen(false)
+          setContext(hasPendingContext ? pendingContext : serverContext)
+          contextRef.current = hasPendingContext ? pendingContext : serverContext
+          syncedContextRef.current = serverContext
+          if (event.restored) {
+            clearAnswerHistory()
+          } else {
+            clearUnansweredQuestions()
+            clearAnswers()
+          }
+          if (hasPendingContext) {
+            sendContextUpdate(pendingContext)
+          }
+
+          if (event.restored) {
+            if (showRestoreHintRef.current) {
+              setRestoredStartedAt(event.startedAt)
+            }
+            void loadSessionMaterials(event.sessionId)
+          } else {
+            setRestoredStartedAt(null)
+            finalSegmentsRef.current.clear()
+            setTranscript([])
+            materialFilesRef.current = []
+            setMaterialFiles([])
+            setMaterialError(null)
+            if (previousSessionId !== null && previousSessionId !== event.sessionId) {
+              setQuestion("")
+            }
+          }
+
+          if (desiredRecordingRef.current) {
+            updatePhase("active")
+          } else {
+            updatePhase("ready")
+          }
           break
+        }
+        case "answer.history": {
+          const ordered = sortAnswersNewestFirst(event.answers)
+          setAnswers(ordered)
+          setExpandedAnswerIds(
+            new Set(
+              streamingAnswerStore.get() === null && ordered.length > 0
+                ? [ordered[0].answerId]
+                : [],
+            ),
+          )
+          setCopiedAnswerId(null)
+          break
+        }
         case "transcript.partial":
           setTranscript((previous) =>
             upsertTranscriptEntry(previous, {
@@ -327,7 +676,9 @@ export function App({
             }),
           )
           break
-        case "transcript.final":
+        case "transcript.final": {
+          const alreadyFinal = finalSegmentsRef.current.has(event.segmentId)
+          finalSegmentsRef.current.add(event.segmentId)
           setTranscript((previous) =>
             upsertTranscriptEntry(previous, {
               segmentId: event.segmentId,
@@ -337,85 +688,145 @@ export function App({
               status: "final",
             }),
           )
-          {
-            const trimmed = event.text.trim()
+          if (!event.replay) {
+            const focusedQuestion = focusQuestion(event.text)
+            const extractedQuestions = extractQuestions(event.text)
             const lastAuto = lastAutoQuestionRef.current
             const now = Date.now()
-            if (
+            const shouldAutoAnswer =
+              !alreadyFinal &&
               autoAnswerEnabledRef.current &&
               phaseRef.current === "active" &&
-              answerRef.current?.status !== "streaming" &&
+              streamingAnswerStore.get() === null &&
               !answerRequestInFlightRef.current &&
-              looksLikeQuestion(trimmed) &&
               (lastAuto === null || now - lastAuto.at >= AUTO_ANSWER_DEDUP_MS)
-            ) {
+            if (focusedQuestion !== null && shouldAutoAnswer) {
               lastAutoQuestionRef.current = { at: now }
               answerRequestInFlightRef.current = true
-              setLastAnswerRequest({ question: trimmed })
+              setAnswerPreparing(true)
               setErrorMessage(null)
-              setAnswer(null)
-              setCopied(false)
-              client.send({ type: "answer.request", question: trimmed })
+              setCopiedAnswerId(null)
+              client.send({ type: "answer.request", question: focusedQuestion })
+              if (!alreadyFinal) {
+                const focusedKey = normalizeQuestionText(focusedQuestion)
+                const remaining = extractedQuestions.filter(
+                  (question) =>
+                    !focusedKey.includes(normalizeQuestionText(question)),
+                )
+                if (remaining.length > 0) {
+                  dispatchUnanswered({ type: "addMany", questions: remaining })
+                }
+              }
+            } else if (!alreadyFinal && extractedQuestions.length > 0) {
+              dispatchUnanswered({
+                type: "addMany",
+                questions: extractedQuestions,
+              })
             }
           }
           break
-        case "session.ended":
-          stopCapture()
-          setSessionId(null)
-          updatePhase("ended")
+        }
+        case "session.paused":
+          desiredRecordingRef.current = false
+          updatePhase("paused")
           setWakeLockWarning(null)
-          setTranscript([])
-          setSlideFiles([])
-          setSlideError(null)
-          answerRequestInFlightRef.current = false
-          setAnswer((previous) =>
-            previous?.status === "streaming"
-              ? {
-                  ...previous,
-                  status: "error",
-                  errorMessage: "Сессия завершена.",
-                }
-              : previous,
-          )
+          setMicrophone("off")
           break
-        case "answer.started":
+        case "session.ended":
+          if (
+            sessionIdRef.current === null ||
+            sessionIdRef.current === event.sessionId
+          ) {
+            sessionIdRef.current = null
+            storedSessionIdRef.current = null
+            clearStoredSessionId()
+          }
+          stopCapture()
+          updatePhase("ended")
+          setSessionId(null)
+          setWakeLockWarning(null)
+          setRestoredStartedAt(null)
+          setResetConfirmOpen(false)
+          finalSegmentsRef.current.clear()
+          setTranscript([])
+          materialFilesRef.current = []
+          setMaterialFiles([])
+          setMaterialError(null)
           answerRequestInFlightRef.current = false
-          setAnswer({
+          setAnswerPreparing(false)
+          clearUnansweredQuestions()
+          clearAnswers()
+          break
+        case "answer.started": {
+          const startedAnswer: StreamingAnswer = {
             answerId: event.answerId,
             question: event.question,
             text: "",
-            status: "streaming",
-            errorMessage: null,
-          })
-          setCopied(false)
-          break
-        case "answer.delta":
-          setAnswer((previous) =>
-            previous?.answerId === event.answerId
-              ? { ...previous, text: previous.text + event.text }
-              : previous,
-          )
-          break
-        case "answer.done":
+            startedAt: new Date().toISOString(),
+          }
           answerRequestInFlightRef.current = false
-          setAnswer((previous) =>
-            previous?.answerId === event.answerId
-              ? { ...previous, text: event.text, status: "done" }
-              : previous,
-          )
+          setAnswerPreparing(false)
+          setStreamingAnswer(startedAnswer)
+          setExpandedAnswerIds(new Set())
+          setCopiedAnswerId(null)
           break
+        }
+        case "answer.delta": {
+          const activeAnswer = streamingAnswerStore.get()
+          if (activeAnswer !== null && activeAnswer.answerId === event.answerId) {
+            const next = {
+              ...activeAnswer,
+              text: activeAnswer.text + event.text,
+            }
+            setStreamingAnswer(next)
+          }
+          break
+        }
+        case "answer.done": {
+          answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
+          const activeAnswer = streamingAnswerStore.get()
+          setStreamingAnswer(null)
+          if (activeAnswer !== null && activeAnswer.answerId === event.answerId) {
+            recordAnswer({
+              answerId: event.answerId,
+              question: activeAnswer.question,
+              status: "done",
+              text: event.text,
+              error: null,
+              createdAt: new Date().toISOString(),
+            })
+          } else {
+            setAnswers((previous) =>
+              previous.map((entry) =>
+                entry.answerId === event.answerId
+                  ? { ...entry, status: "done", text: event.text, error: null }
+                  : entry,
+              ),
+            )
+          }
+          break
+        }
         case "error":
           answerRequestInFlightRef.current = false
+          setAnswerPreparing(false)
           if (event.code === "llm_failed") {
-            setAnswer((previous) =>
-              previous === null
-                ? previous
-                : {
-                    ...previous,
-                    status: "error",
-                    errorMessage: event.message,
-                  },
-            )
+            const activeAnswer = streamingAnswerStore.get()
+            setStreamingAnswer(null)
+            if (activeAnswer !== null) {
+              recordAnswer({
+                answerId: activeAnswer.answerId,
+                question: activeAnswer.question,
+                status: "error",
+                text: null,
+                error: event.message,
+                createdAt: new Date().toISOString(),
+              })
+            } else {
+              setErrorMessage(event.message)
+            }
+          } else if (event.code === "session_not_found") {
+            recoverMissingSession()
           } else {
             setErrorMessage(event.message)
           }
@@ -425,13 +836,29 @@ export function App({
       }
     })
 
+    client.connect()
+
     return () => {
       unsubscribeStatus()
       unsubscribeEvents()
       stopCapture()
       client.disconnect()
     }
-  }, [client, sendStart, stopCapture, updatePhase])
+  }, [
+    attachSession,
+    clearAnswerHistory,
+    clearAnswers,
+    clearUnansweredQuestions,
+    client,
+    loadSessionMaterials,
+    recordAnswer,
+    recoverMissingSession,
+    sendContextUpdate,
+    setStreamingAnswer,
+    stopCapture,
+    streamingAnswerStore,
+    updatePhase,
+  ])
 
   useEffect(() => {
     const container = transcriptRef.current
@@ -441,16 +868,16 @@ export function App({
   }, [transcript, transcriptAtBottom])
 
   useEffect(() => {
+    contextRef.current = context
+  }, [context])
+
+  useEffect(() => {
     autoAnswerEnabledRef.current = autoAnswerEnabled
   }, [autoAnswerEnabled])
 
   useEffect(() => {
-    answerRef.current = answer
-  }, [answer])
-
-  useEffect(() => {
-    answerEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" })
-  }, [answer?.text])
+    materialFilesRef.current = materialFiles
+  }, [materialFiles])
 
   useEffect(() => {
     if (phase !== "active") {
@@ -496,54 +923,94 @@ export function App({
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange)
   }, [client, stopCapture, updatePhase, wakeLock])
 
-  function requestAnswer(useLastPhrase: boolean) {
-    if (phaseRef.current !== "active") {
+  function sendAnswerRequest(questionText: string | null) {
+    setErrorMessage(null)
+    setCopiedAnswerId(null)
+    answerRequestInFlightRef.current = true
+    setAnswerPreparing(true)
+    if (questionText === null) {
+      client.send({ type: "answer.request" })
+    } else {
+      client.send({ type: "answer.request", question: questionText })
+    }
+  }
+
+  function requestAnswer() {
+    if (
+      !isSessionAlive(phaseRef.current) ||
+      answerRequestInFlightRef.current ||
+      streamingAnswerStore.get() !== null
+    ) {
       return
     }
     const trimmed = question.trim()
-    if (!useLastPhrase && trimmed === "") {
-      return
-    }
-
-    const request: AnswerRequest = useLastPhrase ? {} : { question: trimmed }
-    setLastAnswerRequest(request)
-    setErrorMessage(null)
-    setAnswer(null)
-    setCopied(false)
-    answerRequestInFlightRef.current = true
-    if (request.question === undefined) {
-      client.send({ type: "answer.request" })
+    let questionText: string | null
+    if (trimmed !== "") {
+      questionText = trimmed
     } else {
-      client.send({ type: "answer.request", question: request.question })
+      const action = unansweredAction(
+        unansweredQuestions,
+        unanswered.selected,
+      )
+      const batch = takeSelectedUnansweredBatch(
+        unansweredQuestions,
+        action.questions,
+      )
+      if (batch !== null) {
+        questionText = batch.question
+        dispatchUnanswered({ type: "replace", questions: batch.remaining })
+      } else {
+        const transcriptTail = lastSentences(
+          transcript.map((entry) => entry.text),
+        )
+        questionText = transcriptTail !== "" ? transcriptTail : null
+      }
     }
+    sendAnswerRequest(questionText)
   }
 
-  function retryAnswer() {
-    if (lastAnswerRequest === null || phaseRef.current !== "active") {
+  function sendUnansweredQuestions(questionsToSend: readonly string[]) {
+    if (
+      !isSessionAlive(phaseRef.current) ||
+      answerRequestInFlightRef.current ||
+      streamingAnswerStore.get() !== null
+    ) {
       return
     }
-    setErrorMessage(null)
-    setAnswer(null)
-    setCopied(false)
-    answerRequestInFlightRef.current = true
-    if (lastAnswerRequest.question === undefined) {
-      client.send({ type: "answer.request" })
-    } else {
-      client.send({ type: "answer.request", question: lastAnswerRequest.question })
+    const batch = takeSelectedUnansweredBatch(
+      unansweredQuestions,
+      questionsToSend,
+    )
+    if (batch === null) {
+      return
     }
+    dispatchUnanswered({ type: "replace", questions: batch.remaining })
+    sendAnswerRequest(batch.question)
   }
 
-  async function handleCopyAnswer() {
-    if (answer === null) {
-      return
-    }
-    const presented = presentAnswer(answer.text)
+  function handleToggleAnswer(answerId: string) {
+    setExpandedAnswerIds((previous) => {
+      const next = new Set(previous)
+      if (next.has(answerId)) {
+        next.delete(answerId)
+      } else {
+        next.add(answerId)
+      }
+      return next
+    })
+  }
+
+  async function handleCopyAnswer(
+    answerId: string,
+    rawText: string | null,
+  ): Promise<void> {
+    const presented = presentAnswer(rawText ?? "")
     if (presented.text === "") {
       return
     }
     try {
       await navigator.clipboard.writeText(presented.text)
-      setCopied(true)
+      setCopiedAnswerId(answerId)
     } catch {
       setErrorMessage("Не удалось скопировать ответ. Скопируйте текст вручную.")
     }
@@ -568,72 +1035,114 @@ export function App({
     }
   }
 
-  async function handleSlideFiles(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? [])
-    event.target.value = ""
-    if (files.length === 0) {
+  async function uploadMaterials(files: File[]) {
+    if (files.length === 0 || uploadingMaterialsRef.current) {
       return
     }
-    if (sessionId === null) {
-      setSlideError("Сначала начните сессию.")
-      return
-    }
-    if (slideFiles.length + files.length > 5) {
-      setSlideError("На сессию можно загрузить не больше 5 файлов.")
-      return
-    }
-    const oversized = files.find((file) => file.size > 50 * 1024 * 1024)
-    if (oversized !== undefined) {
-      setSlideError(`Файл «${oversized.name}» больше 50 МБ.`)
+    const currentSessionId = sessionIdRef.current
+    if (currentSessionId === null) {
+      setMaterialError("Сначала начните сессию.")
       return
     }
 
-    setSlideError(null)
-    setUploadingSlides(true)
+    setMaterialError(null)
+    uploadingMaterialsRef.current = true
+    setUploadingMaterials(true)
     try {
-      let latest = slideFiles
-      for (const file of files) {
-        const response = await fetch("/api/slides", {
+      const prepared = await prepareMaterials(files, materialFilesRef.current)
+      let latest = materialFilesRef.current
+      for (const file of prepared) {
+        const response = await fetch("/api/materials", {
           method: "POST",
           headers: {
-            "X-Session-Id": sessionId,
+            "X-Session-Id": currentSessionId,
             "X-Filename": encodeURIComponent(file.name),
           },
           body: file,
         })
         if (!response.ok) {
-          throw new Error(await responseError(response))
+          throw new Error(await responseError(response, "Ошибка загрузки"))
         }
-        const payload = (await response.json()) as SlidesResponse
-        latest = payload.files
-        setSlideFiles(latest)
+        const payload = (await response.json()) as MaterialsResponse
+        if (Array.isArray(payload.files)) {
+          latest = payload.files
+          materialFilesRef.current = latest
+          setMaterialFiles(latest)
+        }
       }
     } catch (error) {
-      setSlideError(
-        error instanceof Error ? error.message : "Не удалось загрузить слайды.",
+      setMaterialError(
+        error instanceof Error ? error.message : "Не удалось загрузить материалы.",
       )
     } finally {
-      setUploadingSlides(false)
+      uploadingMaterialsRef.current = false
+      setUploadingMaterials(false)
     }
   }
 
-  async function removeSlide(fileId: string) {
-    if (sessionId === null) {
+  function handleMaterialFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    void uploadMaterials(files)
+  }
+
+  function handleMaterialDragEnter(event: DragEvent<HTMLDivElement>) {
+    if (!canUploadMaterials) {
       return
     }
-    setSlideError(null)
+    event.preventDefault()
+    setDragActive(true)
+  }
+
+  function handleMaterialDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!canUploadMaterials) {
+      return
+    }
+    event.preventDefault()
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy"
+    }
+    setDragActive(true)
+  }
+
+  function handleMaterialDragLeave(event: DragEvent<HTMLDivElement>) {
+    const target = event.relatedTarget
+    if (target instanceof Node && event.currentTarget.contains(target)) {
+      return
+    }
+    setDragActive(false)
+  }
+
+  function handleMaterialDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setDragActive(false)
+    if (!canUploadMaterials) {
+      return
+    }
+    void uploadMaterials(Array.from(event.dataTransfer?.files ?? []))
+  }
+
+  async function removeMaterial(fileId: string) {
+    const currentSessionId = sessionIdRef.current
+    if (currentSessionId === null) {
+      return
+    }
+    setMaterialError(null)
     try {
-      const response = await fetch(`/api/slides/${fileId}`, {
+      const response = await fetch(`/api/materials/${fileId}`, {
         method: "DELETE",
-        headers: { "X-Session-Id": sessionId },
+        headers: { "X-Session-Id": currentSessionId },
       })
       if (!response.ok) {
-        throw new Error(await responseError(response))
+        throw new Error(await responseError(response, "Ошибка загрузки"))
       }
-      const payload = (await response.json()) as SlidesResponse
-      setSlideFiles(payload.files)
+      const payload = (await response.json()) as MaterialsResponse
+      if (Array.isArray(payload.files)) {
+        materialFilesRef.current = payload.files
+        setMaterialFiles(payload.files)
+      }
     } catch (error) {
-      setSlideError(
+      setMaterialError(
         error instanceof Error ? error.message : "Не удалось удалить файл.",
       )
     }
@@ -647,62 +1156,73 @@ export function App({
     setTranscriptAtBottom(true)
   }
 
-  function handleRestart() {
+  function handleReconnect() {
+    setConnectionLost(false)
+    setErrorMessage(null)
+    setBrowserNotice(null)
+    showRestoreHintRef.current = true
+    updatePhase("connecting")
+    if (client.getStatus() === "open") {
+      attachSession()
+      return
+    }
+    client.connect()
+  }
+
+  async function handleStart() {
     if (
+      startingRef.current ||
       phaseRef.current === "connecting" ||
       phaseRef.current === "active" ||
       phaseRef.current === "stopping"
     ) {
       return
     }
-    setConnectionLost(false)
-    setErrorMessage(null)
-    setBrowserNotice(null)
-    setAnswer(null)
-    setTranscript([])
-    setSessionId(null)
-    updatePhase("idle")
-    client.disconnect()
-    void handleStart()
-  }
-
-  async function handleStart() {
+    startingRef.current = true
     setErrorMessage(null)
     setConnectionLost(false)
     setBrowserNotice(null)
     setWakeLockWarning(null)
     setMicrophone("requesting")
-    updatePhase("connecting")
 
     try {
       await audioCapture.start(handleAudioFrame)
       captureRunningRef.current = true
       setMicrophone("on")
     } catch {
+      startingRef.current = false
       captureRunningRef.current = false
       setMicrophone("off")
-      updatePhase("idle")
       setErrorMessage(microphoneError)
       return
     }
+    startingRef.current = false
 
-    if (phaseRef.current !== "connecting") {
-      audioCapture.stop()
-      captureRunningRef.current = false
-      setMicrophone("off")
+    desiredRecordingRef.current = true
+
+    if (client.getStatus() !== "open") {
+      updatePhase("connecting")
+      client.connect()
       return
     }
 
-    const trimmedContext = context.trim()
-    const pending = trimmedContext === "" ? {} : { context: trimmedContext }
-    pendingStartRef.current = pending
-
-    if (client.getStatus() === "open") {
-      pendingStartRef.current = null
-      sendStart(pending)
-    } else {
-      client.connect()
+    if (sessionIdRef.current !== null && storedSessionIdRef.current !== null) {
+      showRestoreHintRef.current = false
+      updatePhase("connecting")
+      try {
+        client.send({
+          type: "session.restore",
+          sessionId: storedSessionIdRef.current,
+        })
+      } catch {
+        updatePhase("disconnected")
+        setConnectionLost(true)
+      }
+      return
     }
+
+    updatePhase("connecting")
+    sendStart()
   }
 
   function handleStop() {
@@ -712,27 +1232,77 @@ export function App({
     stopCapture()
     updatePhase("stopping")
     setWakeLockWarning(null)
-    client.send({ type: "session.stop" })
+    try {
+      client.send({ type: "session.stop" })
+    } catch {
+      updatePhase("disconnected")
+      setConnectionLost(true)
+    }
+  }
+
+  function handleResetRequest() {
+    setResetConfirmOpen(true)
+  }
+
+  function handleResetCancel() {
+    setResetConfirmOpen(false)
+  }
+
+  function handleResetConfirm() {
+    setResetConfirmOpen(false)
+    stopCapture()
+    setWakeLockWarning(null)
+    setErrorMessage(null)
+    setBrowserNotice(null)
+    answerRequestInFlightRef.current = false
+    setAnswerPreparing(false)
+    clearUnansweredQuestions()
+    updatePhase("connecting")
+    if (sessionIdRef.current === null) {
+      if (client.getStatus() === "open") {
+        sendStart()
+      } else {
+        client.connect()
+      }
+      return
+    }
+    try {
+      client.send({ type: "session.reset" })
+    } catch {
+      updatePhase("disconnected")
+      setConnectionLost(true)
+    }
   }
 
   function handleContextChange(event: ChangeEvent<HTMLTextAreaElement>) {
-    setContext(event.target.value.slice(0, MAX_CONTEXT_CHARS))
+    const value = event.target.value.slice(0, MAX_CONTEXT_CHARS)
+    setContext(value)
+    contextRef.current = value
+    sendContextUpdate(value)
   }
 
-  const canStart = phase === "idle" || phase === "ended"
-  const presentedAnswer = answer === null ? null : presentAnswer(answer.text)
+  const canStart =
+    phase === "idle" ||
+    phase === "ready" ||
+    phase === "paused" ||
+    phase === "ended" ||
+    phase === "disconnected"
+  const sessionAlive = isSessionAlive(phase)
+  const canUploadMaterials = sessionId !== null && !uploadingMaterials
   const contextDisabled =
     phase === "connecting" || phase === "active" || phase === "stopping"
-  const answerStreaming = answer?.status === "streaming"
-  const canAsk = phase === "active" && !answerStreaming
+  const answerBusy = answerPreparing || streamingAnswer !== null
+  const canAsk = sessionAlive && !answerBusy
   const recognitionLabel =
     phase === "active"
       ? microphone === "on"
         ? "идёт распознавание"
         : "приостановлено"
       : phase === "stopping"
-        ? "завершается"
-        : "нет"
+        ? "приостанавливается"
+        : phase === "paused"
+          ? "пауза"
+          : "нет"
 
   return (
     <main className="safe-page min-h-dvh bg-background">
@@ -743,7 +1313,7 @@ export function App({
           </p>
           <h1 className="text-3xl font-semibold tracking-tight">Ассистент на паре</h1>
           <p className="text-muted-foreground">
-            Слушайте лекцию — стенограмма появится здесь, а по вопросу можно получить
+            Слушайте лекцию: стенограмма появится здесь, а по вопросу можно получить
             краткий ответ по материалам занятия.
           </p>
         </header>
@@ -769,7 +1339,7 @@ export function App({
                 maxLength={MAX_CONTEXT_CHARS}
                 disabled={contextDisabled}
                 rows={4}
-                placeholder="Тема, ключевые термины, имена — всё, что поможет ассистенту."
+                placeholder="Тема, ключевые термины, имена: всё, что поможет ассистенту."
                 className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
               />
               <p className="text-right text-xs text-muted-foreground" aria-live="polite">
@@ -779,62 +1349,80 @@ export function App({
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium">Слайды лекции</p>
+                <p className="text-sm font-medium">Материалы лекции</p>
+                <span className="text-xs text-muted-foreground">
+                  {materialFiles.length} / {MAX_MATERIAL_FILES}
+                </span>
+              </div>
+
+              <div
+                data-testid="material-drop-zone"
+                data-dragging={dragActive ? "true" : "false"}
+                role="group"
+                aria-label="Зона загрузки материалов"
+                onDragEnter={handleMaterialDragEnter}
+                onDragOver={handleMaterialDragOver}
+                onDragLeave={handleMaterialDragLeave}
+                onDrop={handleMaterialDrop}
+                className={`space-y-3 rounded-lg border-2 border-dashed px-4 py-5 text-center transition-colors ${
+                  dragActive
+                    ? "border-primary bg-primary/5 ring-2 ring-primary"
+                    : "border-muted-foreground/30 bg-muted/20"
+                }`}
+              >
+                <p className="text-sm">
+                  Перетащите файлы сюда или выберите их на устройстве.
+                </p>
                 <label
-                  htmlFor="slide-upload"
+                  htmlFor="material-upload"
                   className={`${secondaryButtonClass} ${
-                    phase !== "active" || uploadingSlides
+                    !canUploadMaterials
                       ? "pointer-events-none opacity-50"
                       : "cursor-pointer"
                   }`}
                 >
-                  {uploadingSlides ? "Загружаем…" : "Добавить файлы"}
+                  {uploadingMaterials ? "Загружаем…" : "Добавить файлы"}
                 </label>
                 <input
-                  id="slide-upload"
+                  id="material-upload"
                   type="file"
                   multiple
-                  accept=".pdf,.pptx,.docx,.txt,.md"
-                  onChange={(event) => void handleSlideFiles(event)}
-                  disabled={phase !== "active" || uploadingSlides}
+                  accept={MATERIAL_ACCEPT}
+                  onChange={handleMaterialFiles}
+                  disabled={!canUploadMaterials}
                   className="sr-only"
                 />
+                <p className="text-xs text-muted-foreground">
+                  PDF, PPTX, DOCX, TXT, MD и фото JPEG, PNG, WebP, GIF. До 10 файлов,
+                  50 МБ на файл и 150 МБ на сессию. Фото ужимаются до 1920px, у GIF
+                  берётся первый кадр.
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground">
-                PDF, PPTX, DOCX, TXT, MD · до 50 МБ · только в памяти сессии.
-              </p>
 
-              {slideError !== null && (
+              {materialError !== null && (
                 <p
                   role="alert"
                   className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
                 >
-                  {slideError}
+                  {materialError}
                 </p>
               )}
 
-              {slideFiles.length > 0 && (
-                <ul className="space-y-1 text-sm">
-                  {slideFiles.map((file) => (
-                    <li
+              {sessionId !== null && materialFiles.length > 0 && (
+                <ul
+                  data-testid="materials-strip"
+                  aria-label="Материалы лекции"
+                  className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2 pt-1"
+                >
+                  {materialFiles.map((file) => (
+                    <MaterialCard
                       key={file.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
-                    >
-                      <span className="min-w-0 break-words">
-                        {file.name}{" "}
-                        <span className="text-xs text-muted-foreground">
-                          {formatBytes(file.size)}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void removeSlide(file.id)}
-                        aria-label={`Удалить ${file.name}`}
-                        className="shrink-0 text-sm font-medium underline underline-offset-2"
-                      >
-                        Удалить
-                      </button>
-                    </li>
+                      file={file}
+                      sessionId={sessionId}
+                      onRemove={(fileId) => {
+                        void removeMaterial(fileId)
+                      }}
+                    />
                   ))}
                 </ul>
               )}
@@ -857,6 +1445,16 @@ export function App({
                 <span className="font-medium">{recognitionLabel}</span>
               </p>
             </div>
+
+            {restoredStartedAt !== null && (
+              <p
+                role="status"
+                data-testid="restored-session-hint"
+                className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-sm text-sky-900"
+              >
+                {formatRestoredAt(restoredStartedAt)}
+              </p>
+            )}
 
             {wakeLockWarning !== null && (
               <p
@@ -883,20 +1481,22 @@ export function App({
               >
                 <p>
                   <span className="font-semibold">Соединение потеряно.</span>{" "}
-                  Автоматического переподключения нет.
+                  Сессия и её данные сохранены на сервере.
                 </p>
                 <button
                   type="button"
-                  onClick={handleRestart}
+                  onClick={handleReconnect}
                   className={primaryButtonClass}
                 >
-                  Начать заново
+                  Подключиться снова
                 </button>
               </div>
             )}
 
             {sessionId !== null && (
-              <p className="text-xs text-muted-foreground">ID сессии: {sessionId}</p>
+              <p className="text-xs text-muted-foreground">
+                Сессия сохранена, ID: {sessionId}
+              </p>
             )}
 
             <div className="flex flex-wrap gap-3">
@@ -916,7 +1516,46 @@ export function App({
               >
                 Остановить
               </button>
+              <button
+                type="button"
+                onClick={handleResetRequest}
+                disabled={!sessionAlive}
+                className={secondaryButtonClass}
+              >
+                Сбросить сессию
+              </button>
             </div>
+
+            {resetConfirmOpen && (
+              <div
+                role="alertdialog"
+                aria-label="Подтверждение сброса сессии"
+                className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm"
+              >
+                <p className="font-medium text-destructive">
+                  Удалить материалы и стенограмму?
+                </p>
+                <p className="text-destructive">
+                  Начнётся новая лекционная сессия с чистого листа.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetConfirm}
+                    className={primaryButtonClass}
+                  >
+                    Сбросить
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetCancel}
+                    className={secondaryButtonClass}
+                  >
+                    Отмена
+                  </button>
+                </div>
+              </div>
+            )}
 
             {errorMessage !== null && (
               <div
@@ -1001,127 +1640,101 @@ export function App({
 
         <Card>
           <CardHeader>
-            <CardTitle>Ответ по лекции</CardTitle>
+            <CardTitle>Вопрос ассистенту</CardTitle>
             <CardDescription>
-              Введите вопрос или возьмите последнюю финальную фразу стенограммы.
+              Спросите по теме лекции: ассистент ответит, опираясь на стенограмму и
+              материалы.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <label className="flex items-start gap-2 text-sm">
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
               <input
                 type="checkbox"
                 checked={autoAnswerEnabled}
                 onChange={(event) => handleAutoAnswerChange(event.target.checked)}
-                className="mt-1 h-4 w-4 rounded border"
+                className="peer sr-only"
               />
-              <span>
-                <span className="font-medium">Авто-ответ на вопросы</span>
+              <span
+                aria-hidden="true"
+                className="relative mt-0.5 h-6 w-11 shrink-0 rounded-full border bg-background transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-[1.125rem] after:w-[1.125rem] after:rounded-full after:bg-muted-foreground after:shadow-sm after:transition-transform peer-checked:border-primary peer-checked:bg-primary peer-checked:after:translate-x-5 peer-checked:after:bg-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium">Авто-ответ на вопросы</span>
                 <span className="block text-xs text-muted-foreground">
-                  Автоматически отвечать, когда распознанная фраза похожа на вопрос.
+                  Ассистент отвечает сам, когда в финальной фразе звучит вопрос.
                 </span>
               </span>
             </label>
 
-            <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="space-y-2">
+              <label htmlFor="student-question" className="text-sm font-medium">
+                Задать свой вопрос
+              </label>
               <input
+                id="student-question"
                 type="text"
-                aria-label="Вопрос к лекции"
                 value={question}
                 onChange={(event) => setQuestion(event.target.value)}
-                disabled={phase !== "active"}
-                placeholder="Что непонятно в лекции?"
+                disabled={!canAsk}
+                aria-describedby="question-hint"
+                placeholder="Например: что такое машинное обучение?"
                 className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
-              <div className="flex flex-wrap gap-2">
+              {unansweredQuestions.length > 0 && (
+                <UnansweredQuestions
+                  questions={unansweredQuestions}
+                  selectedQuestions={unanswered.selected}
+                  canSend={canAsk}
+                  onToggleQuestion={(question) =>
+                    dispatchUnanswered({ type: "toggle", question })
+                  }
+                  onSendQuestions={sendUnansweredQuestions}
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => requestAnswer(false)}
-                  disabled={!canAsk || question.trim() === ""}
-                  className={primaryButtonClass}
-                >
-                  Ответить
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestAnswer(true)}
+                  onClick={requestAnswer}
                   disabled={!canAsk}
-                  className={secondaryButtonClass}
+                  className={`${primaryButtonClass} w-full sm:w-auto`}
                 >
-                  Ответить сейчас
+                  Спросить
                 </button>
-              </div>
-            </div>
-
-            {answer === null ? (
-              <p className="text-sm text-muted-foreground">Ответ появится здесь.</p>
-            ) : (
-              <div
-                data-testid="answer"
-                data-status={answer.status}
-                data-general={presentedAnswer?.isGeneral ?? false}
-                className="space-y-3 rounded-lg border bg-muted/30 px-4 py-3"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-xs text-muted-foreground">Вопрос: {answer.question}</p>
-                  {presentedAnswer?.isGeneral === true && (
-                    <Badge variant="secondary" data-testid="general-answer-badge">
-                      Общий ответ
-                    </Badge>
-                  )}
-                </div>
-                <div aria-live="polite" className="space-y-1">
-                  <p className="whitespace-pre-wrap break-words text-sm text-foreground">
-                    {presentedAnswer?.text ?? ""}
-                    {answer.status === "streaming" && (
-                      <span aria-hidden="true" className="ml-0.5 animate-pulse">
-                        ▍
-                      </span>
-                    )}
+                {answerBusy && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    Готовлю ответ…
                   </p>
-                  <div ref={answerEndRef} />
-                </div>
-
-                {answer.status === "error" && answer.errorMessage !== null && (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-                  >
-                    {answer.errorMessage}
-                  </div>
                 )}
-
-                <div className="flex flex-wrap gap-2 text-sm">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyAnswer()}
-                    disabled={(presentedAnswer?.text ?? "") === ""}
-                    className={secondaryButtonClass}
-                  >
-                    {copied ? "Скопировано" : "Копировать"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAnswer(null)
-                      setCopied(false)
-                    }}
-                    className={secondaryButtonClass}
-                  >
-                    Закрыть
-                  </button>
-                  {answer.status === "error" && lastAnswerRequest !== null && (
-                    <button
-                      type="button"
-                      onClick={retryAnswer}
-                      disabled={phase !== "active"}
-                      className={primaryButtonClass}
-                    >
-                      Повторить
-                    </button>
-                  )}
-                </div>
               </div>
-            )}
+              <p id="question-hint" className="text-xs text-muted-foreground">
+                {unansweredQuestions.length > 0
+                  ? "Если поле пустое, ассистент ответит на вопросы из списка: все или последние пять."
+                  : "Если поле пустое, ассистент ответит по последним двум предложениям стенограммы."}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Ответы</CardTitle>
+            <CardDescription>
+              Все ответы текущей лекционной сессии от новых к старым. Свежий ответ
+              развёрнут, старые свёрнуты до вопроса: коснитесь вопроса, чтобы
+              перечитать ответ.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <AnswerHistory
+              streaming={streamingAnswer}
+              answers={answers}
+              expandedAnswerIds={expandedAnswerIds}
+              copiedAnswerId={copiedAnswerId}
+              onToggleAnswer={handleToggleAnswer}
+              onCopyAnswer={(answerId, text) => {
+                void handleCopyAnswer(answerId, text)
+              }}
+            />
           </CardContent>
         </Card>
 

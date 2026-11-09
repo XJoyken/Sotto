@@ -7,13 +7,22 @@ import { clientEventSchema, serverEventSchema } from "@/lib/contracts"
 
 const contractsDir = resolve(process.cwd(), "../../contracts")
 
-const expectedClientTypes = ["answer.request", "session.start", "session.stop"]
+const expectedClientTypes = [
+  "answer.request",
+  "session.context",
+  "session.reset",
+  "session.restore",
+  "session.start",
+  "session.stop",
+]
 const expectedServerTypes = [
   "answer.delta",
   "answer.done",
+  "answer.history",
   "answer.started",
   "error",
   "session.ended",
+  "session.paused",
   "session.started",
   "transcript.final",
   "transcript.partial",
@@ -70,6 +79,29 @@ describe("shared WebSocket contract fixtures", () => {
       clientEventSchema.safeParse({ type: "session.start", unexpected: true }).success,
     ).toBe(false)
     expect(
+      clientEventSchema.safeParse({ type: "session.restore", sessionId: "" }).success,
+    ).toBe(false)
+    expect(clientEventSchema.safeParse({ type: "session.restore" }).success).toBe(false)
+    expect(
+      clientEventSchema.safeParse({ type: "session.reset", unexpected: true }).success,
+    ).toBe(false)
+    expect(
+      clientEventSchema.safeParse({ type: "session.context" }).success,
+    ).toBe(false)
+    expect(
+      clientEventSchema.safeParse({
+        type: "session.context",
+        context: "x".repeat(4001),
+      }).success,
+    ).toBe(false)
+    expect(
+      clientEventSchema.safeParse({
+        type: "session.context",
+        context: "Тема",
+        unexpected: true,
+      }).success,
+    ).toBe(false)
+    expect(
       serverEventSchema.safeParse({
         type: "session.started",
         sessionId: "example",
@@ -78,9 +110,55 @@ describe("shared WebSocket contract fixtures", () => {
     ).toBe(false)
     expect(
       serverEventSchema.safeParse({
+        type: "session.started",
+        sessionId: "example",
+        startedAt: "2026-01-01T10:00:00Z",
+        restored: false,
+      }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Вопрос?",
+        startMs: 0,
+        endMs: 1_000,
+        replay: true,
+      }).success,
+    ).toBe(true)
+    expect(
+      serverEventSchema.safeParse({
+        type: "transcript.final",
+        segmentId: "segment-1",
+        text: "Вопрос?",
+        startMs: 0,
+        endMs: 1_000,
+        replay: "yes",
+      }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({ type: "session.paused", sessionId: "" }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({
         type: "session.ended",
         sessionId: "example",
         durationMs: -1,
+      }).success,
+    ).toBe(false)
+    expect(
+      serverEventSchema.safeParse({
+        type: "answer.history",
+        answers: [
+          {
+            answerId: "answer-1",
+            question: "Вопрос",
+            status: "pending",
+            text: "Ответ",
+            error: null,
+            createdAt: "2026-01-01T10:00:00Z",
+          },
+        ],
       }).success,
     ).toBe(false)
   })

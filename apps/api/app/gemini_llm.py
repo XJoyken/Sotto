@@ -1,44 +1,67 @@
 """Gemini answer adapter built on the official google-genai SDK."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from google import genai
 from google.genai import errors, types
 
-from app.llm import LLMError, LLMRateLimited, LLMUnavailable
+from app.llm import LLMError, LLMImage, LLMRateLimited, LLMUnavailable
 
 MAX_LECTURE_CONTEXT_CHARS = 4000
 DEFAULT_MODEL = "gemini-3.8-flash"
-SLIDES_PROMPT_HEADER = "Слайды лекции:"
+MATERIALS_PROMPT_HEADER = "Слайды лекции:"
 
 SYSTEM_INSTRUCTION = (
-    "Ты — ассистент на лекции. Отвечай кратко, в 3–6 предложениях, на языке вопроса. "
-    "Сначала опирайся на контекст лекции и стенограмму. Если данных не хватает, начни ответ "
-    "ровно со строки «НЕТ ДАННЫХ ЛЕКЦИИ:» и затем дай общий ответ. Не выдумывай ссылки на "
+    "Ты ассистент на лекции. В тексте вопроса найди сам вопрос и ответь именно на него. "
+    "Если вопросов несколько, ответь на каждый отдельным пунктом и пронумеруй пункты. "
+    "Вопросы-дубли объедини в один пункт с пометкой «относится к обоим». "
+    "Никогда не отказывайся отвечать и не пиши, что не хватает контекста или данных: "
+    "отвечай всегда. "
+    "Никогда не пересказывай лекцию и не пиши конспект: ответ должен решать вопрос студента. "
+    "Отвечай кратко, в 3–6 предложениях, на языке вопроса. "
+    "Сначала опирайся на контекст лекции и стенограмму. Если данных лекции не хватает, начни "
+    "ответ ровно со строки «НЕТ ДАННЫХ ЛЕКЦИИ:» и затем дай общий ответ. Если в пачке ни один "
+    "вопрос не покрыт лекцией, поставь маркер в начале всего ответа; в смешанной пачке помечай "
+    "пункты без данных лекции словами «общие знания». Не выдумывай ссылки на "
     "слайды, номера страниц, цитаты и источники."
 )
 
 
 def build_prompt(question: str, lecture_context: str, transcript_excerpt: str) -> str:
     context = lecture_context.strip()
-    slides = ""
-    marker = f"\n\n{SLIDES_PROMPT_HEADER}\n"
+    materials_text = ""
+    marker = f"\n\n{MATERIALS_PROMPT_HEADER}\n"
     if marker in context:
-        context, slides = context.split(marker, 1)
-        slides = slides.strip()
+        context, materials_text = context.split(marker, 1)
+        materials_text = materials_text.strip()
     context = context.strip()[:MAX_LECTURE_CONTEXT_CHARS]
     transcript = transcript_excerpt.strip()
-    slides_block = f"{SLIDES_PROMPT_HEADER}\n{slides}\n\n" if slides else ""
+    materials_block = f"{MATERIALS_PROMPT_HEADER}\n{materials_text}\n\n" if materials_text else ""
     return (
         "Контекст лекции:\n"
         f"{context or 'Контекст лекции не указан.'}\n\n"
-        f"{slides_block}"
+        f"{materials_block}"
         "Последние 10 минут стенограммы:\n"
         f"{transcript or 'Стенограмма пока пуста.'}\n\n"
         "Вопрос студента:\n"
         f"{question.strip()}"
     )
+
+
+def build_contents(
+    question: str,
+    lecture_context: str,
+    transcript_excerpt: str,
+    images: Sequence[LLMImage] = (),
+) -> str | list[str | types.Part]:
+    prompt = build_prompt(question, lecture_context, transcript_excerpt)
+    if not images:
+        return prompt
+    return [
+        prompt,
+        *(types.Part.from_bytes(data=image.data, mime_type=image.mime) for image in images),
+    ]
 
 
 class GeminiLLM:
@@ -76,19 +99,21 @@ class GeminiLLM:
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage] = (),
     ) -> AsyncIterator[str]:
-        return self._stream(question, lecture_context, transcript_excerpt)
+        return self._stream(question, lecture_context, transcript_excerpt, images)
 
     async def _stream(
         self,
         question: str,
         lecture_context: str,
         transcript_excerpt: str,
+        images: Sequence[LLMImage],
     ) -> AsyncIterator[str]:
         try:
             stream = await self._client.aio.models.generate_content_stream(
                 model=self.model,
-                contents=build_prompt(question, lecture_context, transcript_excerpt),
+                contents=build_contents(question, lecture_context, transcript_excerpt, images),
                 config=self._generate_config(),
             )
             async for chunk in stream:

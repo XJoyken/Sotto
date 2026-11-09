@@ -14,6 +14,10 @@ def health_url(base_url: str) -> str:
     return f"{normalize_base_url(base_url)}/api/health"
 
 
+def spa_url(base_url: str) -> str:
+    return f"{normalize_base_url(base_url)}/"
+
+
 def websocket_url(base_url: str) -> str:
     parsed = urlparse(normalize_base_url(base_url))
     scheme = "wss" if parsed.scheme == "https" else "ws"
