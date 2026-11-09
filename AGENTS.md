@@ -17,34 +17,44 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 
 # Repository Agent Guidelines
 
-Skills are organized into bucket folders under `skills/`:
+These guidelines come from the upstream skill collection. This repo installs skills under `.agents/skills/` rather than authoring them, so the rules below describe how the installed set is organized and when the upstream authoring conventions apply.
+
+Skills are installed into bucket folders under `.agents/skills/`:
 - `engineering/`: daily code work
 - `productivity/`: daily non-code workflow tools
 - `misc/`: kept around but rarely used, not promoted
 - `in-progress/`: beta: public on purpose, feedback wanted, not shipped in the core set
 - `deprecated/`: no longer used
 
-Every skill in `engineering/` or `productivity/` (the **promoted** buckets) must have a reference in the top-level `README.md`. Skills in `misc/`, `in-progress/`, and `deprecated/` must not appear there.
+Top-level skill folders (`impeccable/`, `playwright-cli/`) are installed directly from their upstream sources and sit outside the buckets.
 
-Install commands are copied verbatim from [.agents/install-block.md](./.agents/install-block.md).
+Every skill in `engineering/` or `productivity/` (the **promoted** buckets) is tracked in `skills-lock.json`. The top-level `README.md` documents the product, not the skill collection, so installed skills do not appear there. Skills in `misc/`, `in-progress/`, and `deprecated/` are installed but not promoted.
 
-Each skill entry in the top-level `README.md` must link the skill name to its `SKILL.md`.
+Install commands come from the upstream skill sources and are recorded in `skills-lock.json`. Install or update a skill with:
 
-Each bucket folder has a `README.md` that lists every skill in the bucket with a one-line description, with the skill name linked to its `SKILL.md`. The promoted buckets' `README.md`s and the top-level `README.md` group entries into **User-invoked** and **Model-invoked**; non-promoted bucket `README.md`s (`misc/`, `in-progress/`) use a flat list.
+```bash
+npx skills add <source> -a opencode
+```
 
-Skills in `engineering/` and `productivity/` also have a human-facing docs page at `docs/<bucket>/<skill-name>.md` (the docs tree mirrors those two bucket folders under `skills/`). The published URL is `https://aihero.dev/skills-<skill-name>` regardless of bucket: the docs path is repo organisation only. When you add, rename, or change the behaviour of a skill in `engineering/` or `productivity/`, create or re-sync its docs page following [.agents/writing-docs.md](./.agents/writing-docs.md). A finished page carries four sections: **What it does**, **When to reach for it**, **Common questions**, and **It's working if**. `writing-docs.md` holds the template, the section order, and where to hunt for the questions. Skills in the non-promoted buckets (`misc/`, `in-progress/`, `deprecated/`) get **no** docs page. The one exception is a promoted skill removed outright: its page stays, marked archived (see `writing-docs.md`).
+Each installed skill is identified by the `name` in its `SKILL.md` frontmatter, which must match its entry in `skills-lock.json`.
 
-Every `SKILL.md` is either user-invoked (`disable-model-invocation: true` in frontmatter, reachable only via slash command by the human) or model-invoked (model- or user-reachable). See [.agents/invocation.md](./.agents/invocation.md).
+The upstream collection gives each bucket a `README.md` that lists every skill in the bucket with a one-line description, with the skill name linked to its `SKILL.md`, and groups the promoted buckets' entries into **User-invoked** and **Model-invoked**. This repo does not author or maintain those files; the upstream source is the canonical index.
 
-[`ask-matt`](./skills/engineering/ask-matt/SKILL.md) is the router that maps every user-reachable skill and how they relate. Whenever you add, rename, remove, or change how a user-reachable skill fits the flows, re-read `ask-matt`'s `SKILL.md` and update it so the map stays accurate: a new skill it never mentions, or a stale one it still routes to, is a router that lies.
+The upstream collection also gives skills in `engineering/` and `productivity/` a human-facing docs page at `docs/<bucket>/<skill-name>.md`, published at `https://aihero.dev/skills-<skill-name>`. This repo does not mirror those pages: installed skills keep their documentation upstream, and project-specific documentation lives in `docs/agents/`.
+
+Every `SKILL.md` is either user-invoked (`disable-model-invocation: true` in frontmatter, reachable only via slash command by the human) or model-invoked (model- or user-reachable).
+
+[`ask-matt`](./.agents/skills/engineering/ask-matt/SKILL.md) is the router that maps every user-reachable skill and how they relate. Whenever you add, rename, remove, or change how a user-reachable skill fits the flows, re-read `ask-matt`'s `SKILL.md` and update it so the map stays accurate: a new skill it never mentions, or a stale one it still routes to, is a router that lies.
 
 ## OpenCode and Agent Harness Integration
 
-To (re)link every skill outside `deprecated/` and `misc/` into the local harness skill directories, ensure they are symlinked to:
-- `~/.config/opencode/skills/` (OpenCode global skills directory)
-- `~/.agents/skills/` (Standard cross-agent directory supported by OpenCode and agent harnesses)
+The upstream collection links skills outside `deprecated/` and `misc/` into the local harness skill directories `~/.config/opencode/skills/` and `~/.agents/skills/`. This repo does not maintain those global links: OpenCode reads project skills directly from `.agents/skills/`, and the installer target is `opencode`:
 
-If modifying `scripts/link-skills.sh`, ensure target symlinks point to `~/.config/opencode/skills` alongside `~/.agents/skills`. Re-run the script after adding, removing, or renaming a skill.
+```bash
+npx skills add <source> -a opencode
+```
+
+Do not create symlink farms or duplicate skill trees for other harnesses. `.github/` and `.codex/` copies are not part of the project.
 
 ## Universal Agent Rules
 
@@ -53,4 +63,11 @@ If modifying `scripts/link-skills.sh`, ensure target symlinks point to `~/.confi
 
 ## Triage and Issues
 
-Canonical names remain unchanged. See `docs/agents/triage-labels.md`. Issues are judged against [`SCOPE.md`](./SCOPE.md).
+Canonical names remain unchanged. See `docs/agents/triage-labels.md`. Issues are judged against the project scope described in [`README.md`](./README.md) and the relevant `.scratch/<feature-slug>/spec.md`.
+
+# Website Workflow
+1. Style: read DESIGN.md and PRODUCT.md, do not invent your own.
+2. New section: use the impeccable skill (craft).
+3. Animations: only after the layout is finished.
+4. After every change: use playwright-cli to open the page, take a screenshot, and check mobile width and the console.
+5. At the end: run impeccable audit, then polish.
