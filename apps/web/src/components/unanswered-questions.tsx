@@ -14,7 +14,7 @@ type UnansweredQuestionsProps = {
 }
 
 const secondaryButtonClass =
-  "inline-flex min-h-9 items-center justify-center rounded-lg border bg-background px-3 text-sm font-medium shadow-sm transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+  "inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50"
 
 /**
  * Collapsible list of questions heard while the assistant was busy. A question
@@ -37,14 +37,14 @@ export function UnansweredQuestions({
     <section
       data-testid="unanswered-questions"
       aria-label="Неотвеченные вопросы"
-      className="rounded-lg border bg-muted/30"
+      className="space-y-3 border-t border-border pt-3"
     >
       <button
         type="button"
         onClick={() => setExpanded((value) => !value)}
         aria-expanded={expanded}
         aria-controls="unanswered-questions-list"
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium"
+        className="flex w-full items-center justify-between gap-3 rounded-md py-2 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
         <span data-testid="unanswered-questions-count" aria-live="polite">
           Неотвеченные вопросы ({questions.length})
@@ -55,10 +55,7 @@ export function UnansweredQuestions({
       </button>
 
       {expanded && (
-        <div
-          id="unanswered-questions-list"
-          className="space-y-3 border-t px-4 py-3"
-        >
+        <div id="unanswered-questions-list" className="space-y-3">
           <ul className="space-y-2">
             {questions.map((question) => {
               const checked = selectedSet.has(question)
@@ -70,13 +67,13 @@ export function UnansweredQuestions({
                     disabled={!checked && selectionFull}
                     onChange={() => onToggleQuestion(question)}
                     aria-label={`Выбрать вопрос: ${question}`}
-                    className="mt-1 h-4 w-4 shrink-0 rounded border-input accent-primary"
+                    className="mt-0.5 h-6 w-6 shrink-0 rounded border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                   />
                   <button
                     type="button"
                     onClick={() => onSendQuestions([question])}
                     disabled={!canSend}
-                    className="min-w-0 flex-1 break-words text-left text-sm underline-offset-2 hover:underline disabled:pointer-events-none disabled:opacity-60"
+                    className="min-h-11 min-w-0 flex-1 break-words rounded-md py-1 text-left text-sm underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-60"
                   >
                     {question}
                   </button>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 
+import { XIcon } from "@/components/icons"
 import { MaterialViewer } from "@/components/material-viewer"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -52,9 +53,13 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [shouldLoadPreview, setShouldLoadPreview] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  )
   const [marquee, setMarquee] = useState<MarqueeState>(idleMarquee)
+  const cardRef = useRef<HTMLLIElement | null>(null)
   const openButtonRef = useRef<HTMLButtonElement | null>(null)
-  const nameRef = useRef<HTMLDivElement | null>(null)
+  const nameRef = useRef<HTMLSpanElement | null>(null)
   const marqueeDelayRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -64,6 +69,27 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
       }
     }
   }, [])
+
+  useEffect(() => {
+    if (!hasPreview || shouldLoadPreview) {
+      return
+    }
+    const card = cardRef.current
+    if (card === null || typeof IntersectionObserver === "undefined") {
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoadPreview(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: "200px" },
+    )
+    observer.observe(card)
+    return () => observer.disconnect()
+  }, [hasPreview, shouldLoadPreview])
 
   function clearMarqueeDelay() {
     if (marqueeDelayRef.current !== null) {
@@ -101,7 +127,7 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
   }
 
   useEffect(() => {
-    if (!hasPreview) {
+    if (!hasPreview || !shouldLoadPreview) {
       return
     }
 
@@ -117,10 +143,11 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
           throw new Error(`HTTP ${response.status}`)
         }
         const blob = await response.blob()
-        objectUrl = URL.createObjectURL(blob)
-        if (!cancelled) {
-          setPreviewUrl(objectUrl)
+        if (cancelled) {
+          return
         }
+        objectUrl = URL.createObjectURL(blob)
+        setPreviewUrl(objectUrl)
       } catch {
         if (!cancelled) {
           setPreviewFailed(true)
@@ -136,33 +163,35 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [file.id, hasPreview, sessionId])
+  }, [file.id, hasPreview, sessionId, shouldLoadPreview])
 
   const placeholder = materialPreviewPlaceholder(hasPreview, previewFailed)
 
   return (
     <li
+      ref={cardRef}
       data-testid={`material-${file.id}`}
-      className="group relative w-40 shrink-0 snap-start overflow-hidden rounded-lg border bg-background"
+      className="group relative w-40 shrink-0 snap-start"
     >
       <button
         ref={openButtonRef}
         type="button"
         onClick={() => setPreviewOpen(true)}
         aria-label={`Открыть ${file.name}`}
-        className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="block w-full rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
-        <div className="relative aspect-[4/3] bg-muted/30">
+        <span className="relative block aspect-[4/3] overflow-hidden rounded-lg border border-border bg-muted/30">
           {previewUrl !== null ? (
             <img
               src={previewUrl}
               alt={`Превью ${file.name}`}
+              decoding="async"
               className="h-full w-full object-cover"
             />
           ) : (
-            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+            <span className="flex h-full items-center justify-center px-2 text-center text-xs text-muted-foreground">
               {placeholder}
-            </div>
+            </span>
           )}
           <Badge
             variant="secondary"
@@ -171,21 +200,23 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
           >
             {materialTypeLabel(file.name)}
           </Badge>
-        </div>
+        </span>
 
-        <div className="space-y-1 px-2 py-2">
-          <div
+        <span className="block space-y-1 pt-2">
+          <span
             ref={nameRef}
             data-testid={`material-name-${file.id}`}
             data-marquee={marquee.status}
             onMouseEnter={handleNameEnter}
             onMouseLeave={handleNameLeave}
-            className={`overflow-hidden whitespace-nowrap text-sm ${
+            className={`block overflow-hidden whitespace-nowrap text-sm text-foreground ${
               marquee.status === "running" ? "" : "material-name-fade"
             }`}
           >
             <span
-              className="inline-block will-change-transform transition-transform motion-reduce:transition-none"
+              className={`inline-block transition-transform motion-reduce:transition-none ${
+                marquee.status === "running" ? "will-change-transform" : ""
+              }`}
               style={{
                 transform:
                   marquee.offset === 0
@@ -196,23 +227,21 @@ export function MaterialCard({ file, sessionId, onRemove }: MaterialCardProps) {
             >
               {file.name}
             </span>
-          </div>
+          </span>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">
-              {formatMaterialSize(file.size)}
-            </span>
-          </div>
-        </div>
+          <span className="block text-xs text-muted-foreground">
+            {formatMaterialSize(file.size)}
+          </span>
+        </span>
       </button>
 
       <button
         type="button"
         onClick={() => onRemove(file.id)}
         aria-label={`Удалить ${file.name}`}
-        className="pointer-events-none absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-base leading-none text-destructive/70 opacity-0 shadow-sm transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40 group-hover:pointer-events-auto group-hover:opacity-100"
+        className="pointer-events-none absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-destructive-text/80 opacity-0 transition-opacity before:absolute before:-inset-2 before:content-[''] hover:bg-destructive/10 hover:text-destructive-text focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive-text group-hover:pointer-events-auto group-hover:opacity-100"
       >
-        <span aria-hidden="true">×</span>
+        <XIcon className="h-3.5 w-3.5" />
       </button>
 
       {previewOpen && (

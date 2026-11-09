@@ -2179,7 +2179,7 @@ describe("session UI with a fake SessionClient", () => {
 
     const dialog = await screen.findByRole("dialog")
     const close = within(dialog).getByRole("button", { name: "Закрыть просмотр" })
-    expect(close).toHaveTextContent("×")
+    expect(close.querySelector("svg")).not.toBeNull()
     expect(close).toHaveClass("absolute", "right-4", "top-4")
     expect(close).toHaveFocus()
 
@@ -2384,14 +2384,14 @@ describe("session UI with a fake SessionClient", () => {
       "absolute",
       "right-1.5",
       "top-1.5",
-      "text-destructive/70",
+      "text-destructive-text/80",
       "opacity-0",
       "focus-visible:pointer-events-auto",
       "focus-visible:opacity-100",
       "group-hover:pointer-events-auto",
       "group-hover:opacity-100",
     )
-    expect(remove).toHaveTextContent("×")
+    expect(remove.querySelector("svg")).not.toBeNull()
   })
 
   it("shows a restored photo thumbnail with the file type badge", async () => {

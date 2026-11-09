@@ -156,11 +156,17 @@ const microphoneLabels: Record<MicrophoneState, string> = {
   on: "включён",
 }
 
+const focusRingClass =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+
 const primaryButtonClass =
-  "inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+  `inline-flex min-h-11 items-center justify-center rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 ${focusRingClass}`
 
 const secondaryButtonClass =
-  "inline-flex min-h-11 items-center justify-center rounded-lg border bg-background px-5 text-sm font-medium shadow-sm transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+  `inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-5 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50 ${focusRingClass}`
+
+const dangerButtonClass =
+  `inline-flex min-h-11 items-center justify-center rounded-md bg-destructive px-5 text-sm font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:pointer-events-none disabled:opacity-50 ${focusRingClass}`
 
 const microphoneError =
   "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
@@ -1307,16 +1313,28 @@ export function App({
   return (
     <main className="safe-page min-h-dvh bg-background">
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
-        <header className="space-y-2">
-          <p className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">
+        <header className="flex items-center justify-between gap-3 border-b border-border pb-4">
+          <span className="inline-flex items-center gap-2 text-sm font-medium text-foreground">
+            <span
+              aria-hidden="true"
+              className="h-2.5 w-2.5 rounded-full bg-primary"
+            />
             Sotto
-          </p>
-          <h1 className="text-3xl font-semibold tracking-tight">Ассистент на паре</h1>
-          <p className="text-muted-foreground">
+          </span>
+          <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
+            Пилот
+          </span>
+        </header>
+
+        <div className="space-y-2">
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+            Ассистент на паре
+          </h1>
+          <p className="text-pretty text-muted-foreground">
             Слушайте лекцию: стенограмма появится здесь, а по вопросу можно получить
             краткий ответ по материалам занятия.
           </p>
-        </header>
+        </div>
 
         <Card>
           <CardHeader>
@@ -1340,7 +1358,7 @@ export function App({
                 disabled={contextDisabled}
                 rows={4}
                 placeholder="Тема, ключевые термины, имена: всё, что поможет ассистенту."
-                className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-60"
               />
               <p className="text-right text-xs text-muted-foreground" aria-live="polite">
                 {context.length} / {MAX_CONTEXT_CHARS}
@@ -1364,10 +1382,10 @@ export function App({
                 onDragOver={handleMaterialDragOver}
                 onDragLeave={handleMaterialDragLeave}
                 onDrop={handleMaterialDrop}
-                className={`space-y-3 rounded-lg border-2 border-dashed px-4 py-5 text-center transition-colors ${
+                className={`space-y-3 border-y border-dashed px-2 py-5 text-center transition-colors ${
                   dragActive
-                    ? "border-primary bg-primary/5 ring-2 ring-primary"
-                    : "border-muted-foreground/30 bg-muted/20"
+                    ? "border-primary bg-primary/10 ring-2 ring-primary/40"
+                    : "border-muted-foreground/30"
                 }`}
               >
                 <p className="text-sm">
@@ -1375,23 +1393,23 @@ export function App({
                 </p>
                 <label
                   htmlFor="material-upload"
-                  className={`${secondaryButtonClass} ${
+                  className={`${secondaryButtonClass} focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background ${
                     !canUploadMaterials
                       ? "pointer-events-none opacity-50"
                       : "cursor-pointer"
                   }`}
                 >
                   {uploadingMaterials ? "Загружаем…" : "Добавить файлы"}
+                  <input
+                    id="material-upload"
+                    type="file"
+                    multiple
+                    accept={MATERIAL_ACCEPT}
+                    onChange={handleMaterialFiles}
+                    disabled={!canUploadMaterials}
+                    className="sr-only"
+                  />
                 </label>
-                <input
-                  id="material-upload"
-                  type="file"
-                  multiple
-                  accept={MATERIAL_ACCEPT}
-                  onChange={handleMaterialFiles}
-                  disabled={!canUploadMaterials}
-                  className="sr-only"
-                />
                 <p className="text-xs text-muted-foreground">
                   PDF, PPTX, DOCX, TXT, MD и фото JPEG, PNG, WebP, GIF. До 10 файлов,
                   50 МБ на файл и 150 МБ на сессию. Фото ужимаются до 1920px, у GIF
@@ -1402,7 +1420,7 @@ export function App({
               {materialError !== null && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive-text"
                 >
                   {materialError}
                 </p>
@@ -1428,7 +1446,7 @@ export function App({
               )}
             </div>
 
-            <div className="grid gap-2 text-sm sm:grid-cols-3">
+            <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
               <p>
                 Соединение:{" "}
                 <span className="font-medium">{connectionLabels[connection]}</span>
@@ -1440,7 +1458,7 @@ export function App({
                 Микрофон:{" "}
                 <span className="font-medium">{microphoneLabels[microphone]}</span>
               </p>
-              <p className="sm:col-span-3">
+              <p>
                 Распознавание:{" "}
                 <span className="font-medium">{recognitionLabel}</span>
               </p>
@@ -1450,7 +1468,7 @@ export function App({
               <p
                 role="status"
                 data-testid="restored-session-hint"
-                className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-sm text-sky-900"
+                className="rounded-lg border border-info/30 bg-info/10 px-3 py-2 text-sm text-info"
               >
                 {formatRestoredAt(restoredStartedAt)}
               </p>
@@ -1459,7 +1477,7 @@ export function App({
             {wakeLockWarning !== null && (
               <p
                 role="status"
-                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+                className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning"
               >
                 {wakeLockWarning}
               </p>
@@ -1468,7 +1486,7 @@ export function App({
             {browserNotice !== null && (
               <p
                 role="alert"
-                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+                className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning"
               >
                 {browserNotice}
               </p>
@@ -1477,7 +1495,7 @@ export function App({
             {connectionLost && (
               <div
                 role="alert"
-                className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-text sm:flex-row sm:items-center sm:justify-between"
               >
                 <p>
                   <span className="font-semibold">Соединение потеряно.</span>{" "}
@@ -1530,19 +1548,18 @@ export function App({
               <div
                 role="alertdialog"
                 aria-label="Подтверждение сброса сессии"
-                className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm"
+                aria-describedby="reset-confirm-description"
+                className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-text"
               >
-                <p className="font-medium text-destructive">
-                  Удалить материалы и стенограмму?
-                </p>
-                <p className="text-destructive">
+                <p className="font-medium">Удалить материалы и стенограмму?</p>
+                <p id="reset-confirm-description">
                   Начнётся новая лекционная сессия с чистого листа.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={handleResetConfirm}
-                    className={primaryButtonClass}
+                    className={dangerButtonClass}
                   >
                     Сбросить
                   </button>
@@ -1550,6 +1567,7 @@ export function App({
                     type="button"
                     onClick={handleResetCancel}
                     className={secondaryButtonClass}
+                    autoFocus
                   >
                     Отмена
                   </button>
@@ -1560,13 +1578,13 @@ export function App({
             {errorMessage !== null && (
               <div
                 role="alert"
-                className="flex items-start justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+                className="flex items-start justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-text"
               >
                 <p>{errorMessage}</p>
                 <button
                   type="button"
                   onClick={() => setErrorMessage(null)}
-                  className="shrink-0 font-medium underline underline-offset-2"
+                  className="shrink-0 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 >
                   Закрыть
                 </button>
@@ -1629,7 +1647,7 @@ export function App({
                   type="button"
                   onClick={scrollTranscriptToBottom}
                   aria-label="Прокрутить стенограмму вниз"
-                  className="absolute bottom-2 right-3 rounded-full border bg-background px-3 py-1 text-xs font-medium shadow-sm hover:bg-muted"
+                  className={`absolute bottom-2 right-3 rounded-md border border-border bg-background px-4 text-sm font-medium transition-colors hover:bg-muted ${focusRingClass} min-h-11`}
                 >
                   Вниз
                 </button>
@@ -1647,7 +1665,7 @@ export function App({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <label className="flex cursor-pointer items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+            <label className="flex cursor-pointer items-start gap-3 border-y border-border py-3 text-sm transition-colors hover:bg-muted/20 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background">
               <input
                 type="checkbox"
                 checked={autoAnswerEnabled}
@@ -1677,8 +1695,8 @@ export function App({
                 onChange={(event) => setQuestion(event.target.value)}
                 disabled={!canAsk}
                 aria-describedby="question-hint"
-                placeholder="Например: что такое машинное обучение?"
-                className="min-h-11 w-full rounded-lg border bg-background px-3 py-2 text-base shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
+                placeholder="Например: что такое градиент?"
+                className="min-h-11 w-full rounded-md border border-border bg-background px-3 py-2 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
               />
               {unansweredQuestions.length > 0 && (
                 <UnansweredQuestions
@@ -1748,7 +1766,7 @@ export function App({
                 <Badge variant="destructive">недоступен</Badge>
               )}
             </CardTitle>
-            <CardDescription>FastAPI health-check через прокси Vite.</CardDescription>
+            <CardDescription>Проверка соединения с API.</CardDescription>
           </CardHeader>
           <CardContent aria-live="polite">
             {healthState.kind === "loading" && (
@@ -1763,15 +1781,11 @@ export function App({
             )}
             {healthState.kind === "error" && (
               <div className="space-y-1 text-sm">
-                <p className="font-medium text-destructive">
+                <p className="font-medium text-destructive-text">
                   Не удалось получить статус API.
                 </p>
                 <p className="text-muted-foreground">
-                  {healthState.message}. Убедитесь, что API запущен командой{" "}
-                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
-                    npm run dev
-                  </code>
-                  .
+                  {healthState.message}. Проверьте соединение и обновите страницу.
                 </p>
               </div>
             )}
