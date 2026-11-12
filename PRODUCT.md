@@ -11,7 +11,7 @@ web
 - Primary users: the product owner and a pilot group of 5-10 university students attending offline lectures.
 - They use Sotto on an Android phone in Chrome during a lecture, and sometimes on a laptop in Chrome or Edge. Safari iOS and Firefox are best-effort.
 - Job: follow a lecture and get a short, usable answer to a question the lecturer or the student raises, without leaving the page or taking notes by hand.
-- The pilot is invite-only while the product is being tested. There is no public sign-up.
+- The pilot is invite-only through Cloudflare Access while the product is being tested. Inside it, pilot students sign in with Google and get a Sotto account; there is no separate password sign-up.
 
 ## Product Purpose
 
@@ -28,7 +28,7 @@ A quiet, browser-only lecture companion that turns live speech and the student's
 - The student keeps the tab active and the screen on. Android Chrome can suspend microphone capture when the tab is hidden or the phone is locked.
 - Lecture materials are PDF, PPTX, DOCX, TXT, or MD documents, or board photos (JPEG, PNG, WebP, GIF), uploaded before or during a lecture.
 - A student may type a question, let the app answer a detected spoken question automatically, or pick from a list of unanswered questions.
-- The pilot is protected by Cloudflare Access email OTP, with a service token for automation. The public hostname is https://sotto.xjoyken.dev.
+- The pilot is protected by Cloudflare Access email OTP, with a service token for automation. The public hostname is https://sotto.xjoyken.dev. Cloudflare Access is a temporary outer gate; the app itself requires a Google session for the lecture workspace and API.
 - The owner operates the deployment manually on the Mac fallback until Oracle Cloud access arrives. Oracle Always Free then becomes the primary host behind the same Cloudflare Tunnel; the Mac remains the fallback.
 
 ## Capabilities and Constraints
@@ -40,10 +40,11 @@ A quiet, browser-only lecture companion that turns live speech and the student's
 - Sessions support restore after pause, disconnect, or reload, replay final transcript lines and answer history, and keep lecture context and materials.
 - Answers never refuse for lack of context. A general answer starts with the marker «НЕТ ДАННЫХ ЛЕКЦИИ:» and carries the «Общий ответ» badge.
 - Russian is the interface language for convenience. English can be added now as the next language; other languages can follow. The interface is Russian-first, not Russian-only by principle.
-- There are no accounts, database, or billing. Only one answer streams per session. Several pilot students use separate sessions.
-- Session persistence beyond a process restart is a confirmed requirement, not yet implemented. The current build still uses the in-memory store from ADR-0001; the persistence mechanism and timing are open.
+- Accounts use Google sign-in. Users are stored in SQLite, a lecture session belongs to the user who created it, and the API and WebSocket require a login session. Only one answer streams per session. Several pilot students use separate accounts and sessions.
+- The subscriptions page is public and shows Free, Pro, Team, and Group. Prices, checkout, Team membership, and Group lecture sharing are not implemented yet.
+- Session persistence beyond a process restart is a confirmed requirement, not yet implemented for lecture data. User accounts persist in SQLite; the lecture session store is still in memory from ADR-0001, and the persistence mechanism is open.
 - Pilot-stage choices are not permanent commitments. Paid providers come later, after the pilot confirms demand. Oracle Cloud Always Free replaces the Mac fallback once access arrives, and the Mac remains the working deployment until then.
-- Open decisions: the exact trigger and provider for the paid transition, the persistence mechanism, and the English rollout schedule.
+- Open decisions: tariff prices and billing, Team membership and Group lecture mechanics, the persistence mechanism for lecture sessions, the exact trigger and provider for the paid transition, and the English rollout schedule.
 
 ## Brand Commitments
 
@@ -53,9 +54,9 @@ A quiet, browser-only lecture companion that turns live speech and the student's
 
 ## Evidence on Hand
 
-- A working browser app and API with the full microphone, transcript, answer, materials, and session flow.
+- A working browser app and API with Google accounts, user-owned lecture sessions, the full microphone, transcript, answer, materials, and session flow, plus a public subscriptions page.
 - Committed specs and tickets under `.scratch/`, ADRs under `docs/adr/`, run and deploy instructions in `README.md`, canonical Russian terms in `GLOSSARY.md`, and the visual system in `DESIGN.md`.
-- A live deployment at https://sotto.xjoyken.dev with public smoke checks for health, SPA, and WebSocket.
+- A live deployment at https://sotto.xjoyken.dev with public smoke checks for health, SPA, and the WebSocket auth gate.
 - No real student testimonials, usage metrics, retention data, or completed 90-minute and noisy-room lecture results yet. Future work must not invent them.
 
 ## Product Principles

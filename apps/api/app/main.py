@@ -214,11 +214,14 @@ def create_app(
     def health() -> HealthResponse:
         return HealthResponse(status="ok", version=__version__)
 
-    def require_session(session_id: str | None) -> Session:
+    def require_session(request: Request, session_id: str | None) -> Session:
+        user = resolved_current_user.resolve_http(request)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Требуется вход.")
         if session_id is None:
             raise HTTPException(status_code=400, detail="Не указан X-Session-Id.")
         session = session_manager.get(session_id)
-        if session is None:
+        if session is None or session.user_id != user.id:
             raise HTTPException(status_code=404, detail="Сессия не найдена.")
         return session
 
@@ -238,7 +241,7 @@ def create_app(
         request: Request,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
     ) -> MaterialsResponseModel:
-        session = require_session(x_session_id)
+        session = require_session(request, x_session_id)
         filename = unquote(request.headers.get("x-filename", ""))
         if not filename:
             raise HTTPException(status_code=400, detail="Не указано имя файла.")
@@ -274,9 +277,10 @@ def create_app(
         include_in_schema=False,
     )
     def list_materials(
+        request: Request,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
     ) -> MaterialsResponseModel:
-        session = require_session(x_session_id)
+        session = require_session(request, x_session_id)
         return _materials_payload(session.materials.files)
 
     @app.get("/api/materials/{file_id}/preview")
@@ -285,10 +289,11 @@ def create_app(
         include_in_schema=False,
     )
     def material_preview(
+        request: Request,
         file_id: str,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
     ) -> Response:
-        session = require_session(x_session_id)
+        session = require_session(request, x_session_id)
         file = require_material(session, file_id)
         if file.kind == "photo":
             return Response(content=file.data, media_type=file.mime)
@@ -302,10 +307,11 @@ def create_app(
         include_in_schema=False,
     )
     def material_content(
+        request: Request,
         file_id: str,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
     ) -> Response:
-        session = require_session(x_session_id)
+        session = require_session(request, x_session_id)
         file = require_material(session, file_id)
         return Response(
             content=file.data,
@@ -322,10 +328,11 @@ def create_app(
         include_in_schema=False,
     )
     def delete_material(
+        request: Request,
         file_id: str,
         x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
     ) -> MaterialsResponseModel:
-        session = require_session(x_session_id)
+        session = require_session(request, x_session_id)
         if not session.materials.remove(file_id):
             raise HTTPException(status_code=404, detail="Файл не найден.")
         session_manager.touch(session.session_id)
@@ -335,6 +342,10 @@ def create_app(
     async def websocket_endpoint(websocket: WebSocket) -> None:
         origin = websocket.headers.get("origin")
         if origin is not None and origin not in allowed_origins:
+            await websocket.close(code=1008)
+            return
+        user = resolved_current_user.resolve_websocket(websocket)
+        if user is None:
             await websocket.close(code=1008)
             return
         await websocket.accept()
@@ -426,7 +437,7 @@ def create_app(
 
         async def start_new_session(context: str | None) -> Session:
             nonlocal session_id
-            session = session_manager.start(context)
+            session = session_manager.start(context, user.id)
             session_id = session.session_id
             await sink.send(
                 SessionStartedEvent(
@@ -562,7 +573,7 @@ def create_app(
                         )
                         continue
                     session = session_manager.get(event.session_id)
-                    if session is None:
+                    if session is None or session.user_id != user.id:
                         await sink.send(_session_not_found_error())
                         continue
                     if session_manager.is_over_duration_limit(session):

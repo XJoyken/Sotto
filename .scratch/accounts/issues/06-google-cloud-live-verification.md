@@ -19,3 +19,7 @@
 - [ ] `/subscriptions` открывается без входа, оплата гостя ведёт на `/login?next=/subscriptions`, оплата вошедшего показывает «Оплата скоро».
 - [ ] Android Chrome и десктоп проходят проверку, консоль без ошибок.
 - [ ] Публичный smoke проходит, rollback описан.
+
+## Comments
+
+- 2026-11-12: Код готов, fake OAuth и API-тесты зелёные. Остался внешний шаг: создать Google Cloud OAuth client, добавить redirect URIs и test users, затем положить credentials в env и проверить живой вход.

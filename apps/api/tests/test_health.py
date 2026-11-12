@@ -1,10 +1,10 @@
 from fastapi.testclient import TestClient
 
-from app.main import create_app
+from tests.support import create_test_app
 
 
 def test_health_reports_status_and_version() -> None:
-    client = TestClient(create_app())
+    client = TestClient(create_test_app())
 
     response = client.get("/api/health")
 

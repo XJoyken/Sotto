@@ -34,7 +34,7 @@ from app.events import (
 )
 from app.fallback import FallbackLLM
 from app.llm import FakeLLM, LLMError, LLMImage, LLMProvider, LLMRateLimited, LLMUnavailable
-from app.main import create_app
+from tests.support import create_test_app
 
 
 class FakeClock:
@@ -137,7 +137,7 @@ def audio_session(
     vad: FakeVAD | None = None,
     settings: Settings | None = None,
 ) -> Iterator[tuple[TestClient, WebSocketTestSession, str]]:
-    app = create_app(
+    app = create_test_app(
         settings=settings,
         clock=FakeClock(),
         sweeper_interval_seconds=None,
@@ -250,7 +250,7 @@ def test_pre_roll_keeps_audio_before_the_first_speech_window() -> None:
 
 
 def test_invalid_and_oversized_binary_frames_return_invalid_audio_and_keep_socket_open() -> None:
-    app = create_app(
+    app = create_test_app(
         clock=FakeClock(),
         sweeper_interval_seconds=None,
         vad_factory=lambda: FakeVAD(threshold=1000.0),

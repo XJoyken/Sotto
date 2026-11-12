@@ -20,10 +20,10 @@ Artifacts in this directory:
 
 - `Caddyfile`: static SPA, API and WebSocket proxy. The web root defaults to
   `/opt/sotto/apps/web/dist`; set `SOTTO_WEB_ROOT` to override it, for example on the Mac fallback.
-- `sotto-api.service` — systemd unit for FastAPI.
-- `cloudflared.yml` — named-tunnel ingress example.
-- `sotto.env.example` — production environment template.
-- `deploy.sh` — update, build and restart script.
+- `sotto-api.service`: systemd unit for FastAPI.
+- `cloudflared.yml`: named-tunnel ingress example.
+- `sotto.env.example`: production environment template.
+- `deploy.sh`: update, build and restart script.
 
 ## Prerequisites
 
@@ -82,19 +82,20 @@ sudo apt install -y cloudflared
 
 ```bash
 sudo useradd --create-home --shell /bin/bash sotto
-sudo mkdir -p /opt/sotto /etc/sotto
-sudo chown sotto:sotto /opt/sotto
-sudo chmod 700 /etc/sotto
+sudo mkdir -p /opt/sotto /etc/sotto /var/lib/sotto
+sudo chown sotto:sotto /opt/sotto /var/lib/sotto
+sudo chmod 700 /etc/sotto /var/lib/sotto
 ```
 
-## 4. Clone and build
+`/var/lib/sotto` holds the SQLite users database. The API creates the file with mode 0600 on the
+first successful Google login.
 
-Until the feature branch is merged, use `feat/production-deploy`; after the merge use `main`.
+## 4. Clone and build
 
 ```bash
 sudo -u sotto git clone https://github.com/XJoyken/Sotto.git /opt/sotto
 cd /opt/sotto
-sudo -u sotto git checkout feat/production-deploy
+sudo -u sotto git checkout main
 
 sudo -u sotto npm ci
 sudo -u sotto npm run build
@@ -116,13 +117,23 @@ Fill in real `GROQ_API_KEY` and `GEMINI_API_KEY`. Keep:
 ALLOWED_ORIGINS=https://sotto.xjoyken.dev
 LOG_LEVEL=INFO
 LOG_TRANSCRIPT=false
+
+GOOGLE_CLIENT_ID=replace-me
+GOOGLE_CLIENT_SECRET=replace-me
+GOOGLE_REDIRECT_URI=https://sotto.xjoyken.dev/api/auth/google/callback
+SESSION_SECRET=replace-with-a-long-random-value
+SESSION_COOKIE_SECURE=true
+SESSION_MAX_AGE_SECONDS=2592000
+SQLITE_PATH=/var/lib/sotto/sotto.db
 ```
 
-The repository defaults are `GEMINI_MODEL=gemini-3.8-flash` and
-`GEMINI_FALLBACK_MODELS=gemini-3.6-flash,gemini-3.5-flash-lite`, with
-`GEMINI_TIMEOUT_SECONDS=10`. While the 3.8 daily quota is exhausted, run the primary as
-`gemini-3.6-flash` and use `gemini-3.5-flash-lite,gemini-3.8-flash` as fallbacks; switch back to
-the 3.8-first order after the quota resets. The service reads this file as root before dropping to
+Generate `SESSION_SECRET` with `openssl rand -base64 48` or `python3 -c "import secrets;
+print(secrets.token_urlsafe(48))"` and never print it. The API refuses to start with the development
+secret when `SESSION_COOKIE_SECURE=true`.
+
+While the 3.8 daily quota is exhausted, run the primary as `gemini-3.6-flash` and use
+`gemini-3.5-flash-lite,gemini-3.8-flash` as fallbacks; switch back to the 3.8-first order after
+the quota resets. The service reads this file as root before dropping to
 the `sotto` user; mode `0600` is intentional.
 
 ## 6. API service
@@ -195,7 +206,43 @@ In Cloudflare Zero Trust → Access → Applications:
 
 Use `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` with the public smoke command.
 
-## 10. Firewall
+Access is a temporary outer gate. The app session already protects the lecture workspace, `/ws`
+and material routes, so Access can be removed after the pilot once the Google accounts are proven.
+
+## 10. Application accounts and Google OAuth
+
+Sotto has two auth layers: Cloudflare Access at the edge and a Sotto login session inside the app.
+The app session is required for the lecture workspace, `/ws` and the material routes. Cloudflare
+Access stays as the outer pilot gate for now; the app session already protects the API and
+WebSocket, so Access can be removed later.
+
+1. In Google Cloud Console create a project and configure the OAuth consent screen in Testing
+   mode. Add the owner and the pilot students as Test users.
+2. Create an OAuth Client ID of type **Web application** and add these redirect URIs:
+   - `https://sotto.xjoyken.dev/api/auth/google/callback`
+   - `http://localhost:8080/api/auth/google/callback` for local Caddy
+   - `http://localhost:5173/api/auth/google/callback` for Vite
+3. Put the client ID, client secret, redirect URI, session secret, cookie secure flag and SQLite
+   path into `/etc/sotto/sotto.env` (section 5). Keep the SQLite path inside `/var/lib/sotto`.
+4. Restart the API and check the public config:
+   ```bash
+   sudo systemctl restart sotto-api
+   curl -fsS http://127.0.0.1:8000/api/auth/config
+   ```
+   The response must be `{"google":true}`.
+5. Open `/login`, sign in with a test user, and confirm `/api/auth/me` returns the profile. The
+   first login creates a row in `/var/lib/sotto/sotto.db`.
+6. Check logout and re-login. The same user can restore an in-memory lecture within the idle TTL;
+   another user gets a new session and cannot read the first user's materials.
+7. Back up the SQLite file before updates. The app creates it with mode 0600 and keeps it out of
+   git. Lecture sessions stay in memory and are lost on restart.
+
+If `/api/auth/config` returns `{"google":false}`, the client ID or secret is missing or empty.
+The login page stays usable, but the Google button is disabled. The public smoke expects a 403 on
+an unauthenticated `/ws` handshake; the authenticated WebSocket is verified manually through the
+login.
+
+## 11. Firewall
 
 ```bash
 sudo ufw allow OpenSSH
@@ -205,7 +252,7 @@ sudo ufw status
 
 Confirm the Oracle security list allows only SSH. No inbound HTTP ports are needed.
 
-## 11. Updates
+## 12. Updates
 
 Grant the `sotto` user passwordless sudo only for the commands used by the deploy script:
 
@@ -229,11 +276,13 @@ rebuilds the SPA, restarts the API and checks the local health endpoint. Caddy i
 when `RELOAD_CADDY=1` is set; copy a changed Caddyfile to `/etc/caddy/Caddyfile` first. Secrets
 are never printed.
 
-## 12. Rollback
+## 13. Rollback
 
-No database exists, so rollback is a checkout and rebuild:
+The SQLite users database is the only persistent data. Back it up before a rollback; lecture
+sessions live in memory and are lost on restart:
 
 ```bash
+sudo cp /var/lib/sotto/sotto.db /var/lib/sotto/sotto.db.backup-$(date +%F)
 cd /opt/sotto
 sudo -u sotto git checkout <previous-commit>
 sudo -u sotto npm ci && sudo -u sotto npm run build
@@ -244,7 +293,7 @@ sudo systemctl restart sotto-api
 Keep the previous commit SHA in the deploy notes. If only Caddy changed, restore the previous
 `/etc/caddy/Caddyfile` and reload Caddy.
 
-## 13. PC fallback
+## 14. PC fallback
 
 The detailed PC fallback spec is
 [`../.scratch/pc-fallback/spec.md`](../.scratch/pc-fallback/spec.md). The short version:
@@ -257,23 +306,35 @@ The same hostname can point at a laptop:
    `SOTTO_WEB_ROOT="$PWD/apps/web/dist" caddy run --config deploy/Caddyfile`.
    For direct browser checks on `http://127.0.0.1:8080`, add it to `ALLOWED_ORIGINS`
    (`http://localhost:8080,http://127.0.0.1:8080`).
-3. Copy the same tunnel credentials to the laptop and run `cloudflared tunnel run sotto`.
-4. Stop the Oracle connector so only one connector is active.
-5. Verify `https://sotto.xjoyken.dev/api/health` and a WebSocket session.
-6. Stop the laptop connector and restart the Oracle connector when the VM is healthy again.
+3. Put the same account settings in `$HOME/.config/sotto/sotto.env`:
+   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+   `GOOGLE_REDIRECT_URI=http://localhost:8080/api/auth/google/callback` for direct local checks or
+   `https://sotto.xjoyken.dev/api/auth/google/callback` through the tunnel, `SESSION_SECRET`,
+   `SQLITE_PATH="$HOME/Library/Application Support/Sotto/sotto.db"`, and
+   `SESSION_COOKIE_SECURE=false` for direct HTTP or `true` behind HTTPS.
+4. Copy the same tunnel credentials to the laptop and run `cloudflared tunnel run sotto`.
+5. Stop the Oracle connector so only one connector is active.
+6. Verify `https://sotto.xjoyken.dev/api/health`, `/api/auth/config`, the login page and the
+   WebSocket auth gate.
+7. Stop the laptop connector and restart the Oracle connector when the VM is healthy again.
 
 The Cloudflare Access policy and DNS record do not change.
 
-## 14. Verification
+## 15. Verification
 
 ```bash
 systemctl status sotto-api caddy cloudflared
 journalctl -u sotto-api -n 100 --no-pager
 journalctl -u cloudflared -n 100 --no-pager
 curl -i https://sotto.xjoyken.dev/api/health
+curl -i https://sotto.xjoyken.dev/api/auth/config
+curl -i https://sotto.xjoyken.dev/api/auth/me
 dig +short CNAME sotto.xjoyken.dev
 cloudflared tunnel info sotto
 ```
+
+`/api/auth/config` must report `google: true`. `/api/auth/me` returns `null` without a login
+cookie, which is expected for the public check.
 
 Run the automated public smoke from the repository root:
 
@@ -290,9 +351,13 @@ Then run the manual checklist in `.scratch/production-deploy/spec.md`.
 | --- | --- |
 | `502` from Caddy | `systemctl status sotto-api`; `curl http://127.0.0.1:8000/api/health`. |
 | API exits at startup with a missing key | `/etc/sotto/sotto.env` has `GROQ_API_KEY` and/or `GEMINI_API_KEY`. |
-| WebSocket fails but HTTP works | Caddy `/ws*` proxy and the Cloudflare Tunnel are up; browser origin is in `ALLOWED_ORIGINS`. |
+| WebSocket returns 403 without a login | Expected: the WS requires a Sotto session. Sign in and retry. If it still fails, check the login cookie and `ALLOWED_ORIGINS`. |
+| WebSocket fails while signed in | Caddy `/ws*` proxy and the Cloudflare Tunnel are up; the session cookie is `Secure` on the right host; browser origin is in `ALLOWED_ORIGINS`. |
+| Google button is disabled or `/api/auth/config` says `google: false` | `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are missing or empty; add them to `/etc/sotto/sotto.env` and restart the API. |
+| API exits with `SESSION_SECRET must be set` | Generate a long random value, put it in `SESSION_SECRET`, and restart. |
 | Cloudflare shows 1033/tunnel error | `systemctl status cloudflared`; `cloudflared tunnel info sotto`. |
 | Access loops or denies everyone | Policy email list and Access application hostname. |
 | SPA route returns 404 | Caddy `try_files {path} /index.html` is present. |
+| SQLite users database cannot be opened | `/var/lib/sotto` exists, is owned by `sotto`, and is mode 0700; `SQLITE_PATH` points there. |
 | Material previews are missing | `soffice --version` works for the `sotto` user; `libreoffice-writer` and `libreoffice-impress` are installed; `journalctl -u sotto-api` shows preview conversion warnings. Uploads still work without previews. |
 | High Gemini fallback rate | `journalctl -u sotto-api` shows `llm fallback` and selected models. |

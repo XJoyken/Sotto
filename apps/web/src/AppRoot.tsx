@@ -178,7 +178,7 @@ export function AppRoot({
     )
   }
   if (pathname === "/subscriptions") {
-    return <SubscriptionsPage user={auth.user} />
+    return <SubscriptionsPage user={auth.user} onLogout={handleLogout} />
   }
   if (pathname === "/login") {
     return <AuthLoading />

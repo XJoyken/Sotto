@@ -31,6 +31,7 @@ class SessionLimits:
 @dataclass
 class Session:
     session_id: str
+    user_id: str
     context: str | None
     started_at: datetime
     last_activity_at: datetime
@@ -63,10 +64,11 @@ class SessionManager:
     def limits(self) -> SessionLimits:
         return self._limits
 
-    def start(self, context: str | None = None) -> Session:
+    def start(self, context: str | None, user_id: str) -> Session:
         now = self._clock.now()
         session = Session(
             session_id=uuid4().hex,
+            user_id=user_id,
             context=context,
             started_at=now,
             last_activity_at=now,

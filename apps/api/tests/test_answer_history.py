@@ -16,7 +16,7 @@ from app.events import (
     server_event_adapter,
 )
 from app.llm import FakeLLM, LLMUnavailable
-from app.main import create_app
+from tests.support import create_test_app
 
 
 class FakeClock:
@@ -60,7 +60,7 @@ def test_completed_answer_is_replayed_on_restore() -> None:
             "Производная показывает скорость изменения функции.",
         )
     )
-    app = create_app(clock=clock, sweeper_interval_seconds=None, llm_provider=llm)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None, llm_provider=llm)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
@@ -98,7 +98,7 @@ def test_completed_answer_is_replayed_on_restore() -> None:
 def test_failed_answer_is_replayed_with_its_error_text() -> None:
     clock = FakeClock()
     llm = FakeLLM(error=LLMUnavailable("provider is down"))
-    app = create_app(clock=clock, sweeper_interval_seconds=None, llm_provider=llm)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None, llm_provider=llm)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
@@ -135,7 +135,7 @@ def test_failed_answer_is_replayed_with_its_error_text() -> None:
 
 def test_interrupted_answer_is_not_saved() -> None:
     llm = FakeLLM(delay_seconds=5.0)
-    app = create_app(
+    app = create_test_app(
         clock=FakeClock(),
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -163,7 +163,7 @@ def test_interrupted_answer_is_not_saved() -> None:
 
 def test_reset_clears_the_answer_history() -> None:
     llm = FakeLLM()
-    app = create_app(
+    app = create_test_app(
         clock=FakeClock(),
         sweeper_interval_seconds=None,
         llm_provider=llm,

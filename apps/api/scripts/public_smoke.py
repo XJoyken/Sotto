@@ -12,27 +12,18 @@ The command prints HTTP and WebSocket timings and exits non-zero on failure.
 """
 
 import argparse
-import json
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 import httpx
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import InvalidStatus, WebSocketException
 from websockets.sync.client import connect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.smoke import access_headers, health_url, spa_url, websocket_url  # noqa: E402
-
-
-def _receive_json(socket: Any, timeout: float) -> dict[str, Any]:
-    payload = json.loads(socket.recv(timeout=timeout))
-    if not isinstance(payload, dict):
-        raise RuntimeError("server sent a non-object WebSocket event")
-    return payload
 
 
 def check_health(client: httpx.Client, base_url: str) -> None:
@@ -74,24 +65,25 @@ def check_spa(client: httpx.Client, base_url: str) -> None:
     print(f"spa: ok http_ms={elapsed_ms:.0f} url={url}")
 
 
-def check_websocket(base_url: str, headers: dict[str, str], timeout: float) -> None:
+def check_websocket_gate(
+    base_url: str,
+    headers: dict[str, str],
+    timeout: float,
+) -> None:
+    """The public WS endpoint must reject a connection without a login session."""
+
     url = websocket_url(base_url)
     started = time.perf_counter()
-    with connect(url, additional_headers=headers, open_timeout=timeout) as socket:
-        socket.send(json.dumps({"type": "session.start"}))
-        event = _receive_json(socket, timeout)
-        if event.get("type") != "session.started":
-            raise RuntimeError(f"expected session.started, got {event.get('type')!r}")
-
-        session_id = event.get("sessionId")
-        socket.send(json.dumps({"type": "session.stop"}))
-        while True:
-            event = _receive_json(socket, timeout)
-            if event.get("type") == "session.paused":
-                break
-
+    try:
+        with connect(url, additional_headers=headers, open_timeout=timeout):
+            raise RuntimeError("websocket accepted an unauthenticated connection")
+    except InvalidStatus as exc:
+        if exc.response.status_code != 403:
+            raise RuntimeError(
+                f"websocket auth gate returned HTTP {exc.response.status_code}"
+            ) from exc
     elapsed_ms = (time.perf_counter() - started) * 1000
-    print(f"websocket: ok session={session_id} round_trip_ms={elapsed_ms:.0f} url={url}")
+    print(f"websocket: auth gate ok http_ms={elapsed_ms:.0f} url={url}")
 
 
 def main() -> int:
@@ -121,7 +113,7 @@ def main() -> int:
         ) as client:
             check_health(client, args.base_url)
             check_spa(client, args.base_url)
-        check_websocket(args.base_url, headers, args.timeout)
+        check_websocket_gate(args.base_url, headers, args.timeout)
     except (RuntimeError, ValueError, OSError, TimeoutError, WebSocketException) as exc:
         print(f"smoke failed: {exc}", file=sys.stderr)
         return 1

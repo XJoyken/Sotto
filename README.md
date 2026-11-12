@@ -1,18 +1,18 @@
 # Sotto
 
 Sotto is a lecture assistant: it listens to a lecture, transcribes it, and answers
-questions from the lecture context. This repository currently contains the walking-skeleton
-foundation, the typed WebSocket session contract, and the audio-to-transcript pipeline: a web
-app, an API, shared JSON fixtures, shared root commands, and CI. ASR uses a deterministic fake
-by default and can be switched to the real Groq Whisper adapter; answers use a deterministic fake
-LLM by default and can be switched to Gemini through the official SDK.
+questions from the lecture context. This repository contains the web app, the API, shared JSON
+fixtures, shared root commands, and CI. Accounts use Google sign-in, users live in SQLite, and a
+lecture session belongs to the user who created it. ASR uses a deterministic fake by default and
+can be switched to the real Groq Whisper adapter; answers use a deterministic fake LLM by default
+and can be switched to Gemini through the official SDK.
 
 ## Prerequisites
 
 - **Node.js** 20 or newer (tested with 26.8.2) and the bundled **npm** (tested with 11.19.1).
 - **uv** (tested with 0.13.7). It manages Python itself, so a system Python 3.13 is **not**
-  required — `uv sync` downloads and pins CPython 3.13 from `apps/api/.python-version`.
-- No pnpm, Docker, or database is needed.
+  required: `uv sync` downloads and pins CPython 3.13 from `apps/api/.python-version`.
+- No pnpm or Docker is needed. User accounts use SQLite; the API creates the database file lazily.
 
 Install `uv` with Homebrew (`brew install uv`) or the official installer:
 <https://docs.astral.sh/uv/getting-started/installation/>.
@@ -39,7 +39,8 @@ Copy the example environment file if you want local overrides:
 cp .env.example .env
 ```
 
-The app works without a `.env` file; all values have defaults.
+The app works without a `.env` file for the fake ASR and LLM providers. A working Google login
+also needs the account settings described in [User accounts and Google sign-in](#user-accounts-and-google-sign-in).
 
 ## Run
 
@@ -49,16 +50,18 @@ npm run dev
 
 This starts both processes and streams their logs:
 
-- API (FastAPI + Uvicorn): <http://127.0.0.1:8000> — health check at `/api/health`.
-- Web (Vite): <http://localhost:5173> — open this in the browser.
+- API (FastAPI + Uvicorn): <http://127.0.0.1:8000>, health check at `/api/health`.
+- Web (Vite): <http://localhost:5173>, open this in the browser.
 
 In development Vite proxies both `/api` and the WebSocket endpoint `/ws` to the API, so the
 browser talks to a single origin (no CORS or mixed content). The home page requests
-`/api/health` and shows the API status and version returned by the real endpoint. On load it
-opens `/ws` and creates an in-memory lecture session without touching the microphone, so
-materials and questions are available before recording starts. The session id is kept in
-`localStorage`; after a reload the page restores the same session, replays the final transcript
-lines, restores the material list and lecture context, and shows when the session started.
+`/api/auth/me` and `/api/auth/config`. Without a login session it shows `/login`; the public
+`/subscriptions` page is available without an account. After Google sign-in the workspace opens
+`/ws` and creates an in-memory lecture session without touching the microphone, so materials and
+questions are available before recording starts. The session id is kept in `localStorage`; after
+a reload the same user restores the same session, replays the final transcript lines, restores
+the material list and lecture context, and shows when the session started. A different user on
+the same browser gets `session_not_found` and a fresh session.
 Context edits in the ready or paused state are sent to the session immediately, and a changed
 context is flushed before recording starts again. “Слушать лекцию” asks for
 microphone permission and streams 16 kHz mono PCM16 frames, “Остановить” pauses recording while
@@ -99,12 +102,51 @@ cross, and delete for touch screens; PDFs open in a new tab only from the explic
 viewer. Without LibreOffice uploads still succeed and the card simply shows no preview image.
 Stopping either process stops both (`concurrently --kill-others`).
 
+## User accounts and Google sign-in
+
+The public pages are `/login`, `/subscriptions`, and the SPA assets. The lecture workspace at `/`
+requires a Sotto login session. `/api/health`, `/api/auth/config`, and the Google OAuth routes are
+public. `/api/auth/me`, `/api/auth/logout`, `/ws`, and all material routes require the login
+session.
+
+Auth routes:
+
+- `GET /api/auth/config` returns `{ "google": true | false }`.
+- `GET /api/auth/google/login` starts the server-side Google OAuth redirect. It accepts a safe
+  local `next` path.
+- `GET /api/auth/google/callback` creates or updates the user, sets the login cookie, and returns
+  to `next` or `/`.
+- `GET /api/auth/me` returns the public profile or `null` for a guest.
+- `POST /api/auth/logout` clears the login session.
+
+The login cookie is HttpOnly, `SameSite=Lax`, lasts 30 days by default, and is `Secure` in
+production. The first successful Google login creates a row in the SQLite `users` table. The
+lecture session is owned by that user; another user cannot restore it or read its materials.
+
+A working Google login needs an OAuth Client ID of type **Web application** in Google Cloud
+Console, the redirect URIs below, and at least one test user while the consent screen is in
+Testing mode:
+
+- `http://localhost:8080/api/auth/google/callback` for local Caddy.
+- `http://localhost:5173/api/auth/google/callback` for the Vite dev server.
+- `https://sotto.xjoyken.dev/api/auth/google/callback` for production.
+
+Set the values from `.env.example`; the production runbook has the full checklist. Without
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the app still starts, `/api/auth/config` returns
+`google: false`, and the login page shows that Google sign-in is unavailable. The API tests use a
+fake OAuth provider, so they do not need Google credentials.
+
+The user database defaults to `data/sotto.db` next to the API. Production should set
+`SQLITE_PATH` to a persistent path outside the repository with file mode 0600. Cloudflare Access
+remains the outer pilot gate for now; the app session already protects the API and WebSocket, so
+Access can be removed later without exposing lecture data.
+
 ## Production deployment
 
 The production runbook lives in [`deploy/README.md`](./deploy/README.md). It covers an Oracle
 Cloud Always Free VM, a Cloudflare Tunnel for `sotto.xjoyken.dev`, Cloudflare Access email OTP,
-systemd, Caddy, updates, rollback and the PC fallback. The production environment template is
-[`deploy/sotto.env.example`](./deploy/sotto.env.example).
+Google OAuth and SQLite users, systemd, Caddy, updates, rollback and the PC fallback. The
+production environment template is [`deploy/sotto.env.example`](./deploy/sotto.env.example).
 
 After deployment, check the public path from the repository root:
 
@@ -128,7 +170,7 @@ The full manual deployment and browser checklist is in
 | `npm run test` | Vitest for the web app, pytest for the API. |
 | `npm run smoke:asr` | Sends a local WAV file to the real Groq ASR and prints the text and latency. |
 | `npm run smoke:llm` | Streams a real Gemini answer for a question and prints timings. |
-| `npm run smoke:public` | Checks the deployed HTTPS health endpoint and a public WebSocket session. |
+| `npm run smoke:public` | Checks the deployed health endpoint, the SPA, and the WebSocket auth gate. |
 | `npm run build` | Production build of the web app (`apps/web/dist`). |
 
 Backend checks can also be run directly from `apps/api`:
@@ -159,16 +201,23 @@ gitignored; only `.env.example` is committed.
 | --- | --- | --- |
 | `VITE_API_PROXY_TARGET` | `http://localhost:8000` | Target of the Vite dev-server proxy for `/api` and `/ws`. |
 | `ASR_PROVIDER` | `fake` | `fake` for offline tests, `groq` for real Whisper transcription. |
-| `GROQ_API_KEY` | — | Required when `ASR_PROVIDER=groq`; the API fails at startup without it. |
+| `GROQ_API_KEY` | none | Required when `ASR_PROVIDER=groq`; the API fails at startup without it. |
 | `GROQ_MODEL` | `whisper-large-v3-turbo` | Groq transcription model. |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible Groq API base URL. |
 | `GROQ_TIMEOUT_SECONDS` | `60` | Timeout for one transcription request. |
 | `LLM_PROVIDER` | `fake` | `fake` for offline tests, `gemini` for real answers. |
-| `GEMINI_API_KEY` | — | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
+| `GEMINI_API_KEY` | none | Required when `LLM_PROVIDER=gemini`; the API fails at startup without it. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Primary Gemini model used for answers. |
 | `GEMINI_FALLBACK_MODELS` | `gemini-3.6-flash,gemini-3.5-flash-lite` | Ordered fallback models for quota, 5xx and timeout errors. |
 | `GEMINI_TIMEOUT_SECONDS` | `10` | Timeout for one Gemini request. |
-| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed for CORS and `/ws`. |
+| `GOOGLE_CLIENT_ID` | none | Google OAuth Web application client ID. Without it Google sign-in is disabled. |
+| `GOOGLE_CLIENT_SECRET` | none | Google OAuth client secret. Keep it in the environment, never in git. |
+| `GOOGLE_REDIRECT_URI` | `http://localhost:8080/api/auth/google/callback` | Exact redirect URI registered in Google Cloud Console. |
+| `SESSION_SECRET` | dev value | Signs the login cookie. Use a long random value, required when `SESSION_COOKIE_SECURE=true`. |
+| `SESSION_COOKIE_SECURE` | `false` | Set `true` on HTTPS production and `false` for local HTTP. |
+| `SESSION_MAX_AGE_SECONDS` | `2592000` | Login session lifetime in seconds (30 days). |
+| `SQLITE_PATH` | `data/sotto.db` | User database path. Production uses a persistent path outside the repository. |
+| `ALLOWED_ORIGINS` | local 5173 and 8080 origins | Comma-separated browser origins allowed for CORS and `/ws`. |
 | `LOG_LEVEL` | `INFO` | Root log level (`DEBUG`, `INFO`, `WARNING`, …). |
 | `LOG_TRANSCRIPT` | `false` | Also log ASR transcript text; keep off in normal runs. |
 
@@ -289,7 +338,8 @@ laptop awake for the duration of the lecture.
   “Остановить” when you return, then “Слушать лекцию” to continue the same session. There is no
   background recording.
 - A lost WebSocket shows “Соединение потеряно” and a “Подключиться снова” button. The server keeps
-  the lecture session for an hour, and the client restores it by the saved session id.
+  the lecture session for an hour, and the same user restores it by the saved session id. Another
+  account gets a fresh session.
 - A session is limited to 4 hours. The server sends `session_limit` and `session.ended` when the
   limit is reached, even if only audio frames are arriving. Idle sessions are swept after 1 hour;
   both limits are covered by tests with a controlled clock.
@@ -303,7 +353,10 @@ laptop awake for the duration of the lecture.
 | `ASR_PROVIDER=groq` or `LLM_PROVIDER=gemini` stops the API at startup | The error names the missing variable (`GROQ_API_KEY` or `GEMINI_API_KEY`). Add it to `.env` or the environment. |
 | `rate_limited` / `llm_failed` during a long lecture | Groq and Gemini free tiers have rate limits. The session keeps running; wait a little and ask again, or reduce concurrent users. |
 | Recording stops when the screen locks or the tab is hidden | Keep the tab active and the screen on. The Wake Lock warning appears when the browser cannot hold the screen. |
-| “Соединение потеряно” | The API or tunnel went away. Press “Подключиться снова”; the server keeps the session for an hour and the client restores it by the saved id. |
+| “Соединение потеряно” | The API or tunnel went away. Press “Подключиться снова”; the same user can restore the session for an hour by the saved id. |
+| Google login button is disabled | Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, register the exact redirect URI, and restart the API. `/api/auth/config` should return `{"google":true}`. |
+| WebSocket closes or materials return 401 | Sign in. The WS and material routes require the Sotto login cookie; a session owned by another user returns 404. |
+| SQLite cannot be opened | Check that `SQLITE_PATH` points to a writable directory. The API creates the parent with mode 0700 and the file with mode 0600. |
 | API status is unavailable | Make sure `npm run dev` is running and `/api/health` responds on port 8000. |
 
 ## Walking skeleton Definition of Done
@@ -333,6 +386,7 @@ in the walking-skeleton tickets.
 │   │   │   ├── __init__.py   Package version
 │   │   │   ├── asr.py        ASR protocol, errors and deterministic fake
 │   │   │   ├── audio.py      AudioConfig, Silero VAD and fake VAD
+│   │   │   ├── auth.py       Google OAuth, login session and current-user seam
 │   │   │   ├── config.py     Environment settings and provider selection
 │   │   │   ├── events.py     Pydantic event contract
 │   │   │   ├── fallback.py   Ordered Gemini fallback stream
@@ -344,17 +398,20 @@ in the walking-skeleton tickets.
 │   │   │   ├── sessions.py   In-memory sessions, clock, limits, sweeper
 │   │   │   ├── smoke.py      Public smoke URL/header helpers
 │   │   │   ├── transcript.py Final transcript store and 10-minute excerpt
-│   │   │   └── main.py       App factory, /api/health, /ws endpoint
+│   │   │   ├── users.py      UserStore seam and SQLite users adapter
+│   │   │   └── main.py       App factory, auth routes, /api/health, /ws endpoint
 │   │   ├── scripts/          Groq, Gemini and public deployment smoke commands
 │   │   ├── tests/            pytest suite (health, contract, WebSocket, audio, ASR, LLM, smoke)
 │   │   ├── pyproject.toml    Dependencies, Ruff, mypy, pytest config
 │   │   └── .python-version   Pins Python 3.13 for uv
 │   └── web/                  Vite + React + TypeScript app
 │       ├── src/
-│       │   ├── components/ui/  shadcn/ui components (Card, Badge)
-│       │   ├── lib/            cn, Zod contract, SessionClient, answer markers, question detector
-│       │   ├── test/           Fake SessionClient and fixture loader
-│       │   ├── App.tsx         API status and session screen
+│       │   ├── components/      AccountMenu, LoginPage, SubscriptionsPage, materials, answers
+│       │   ├── components/ui/  shadcn/ui components (Card, Badge) and shared button styles
+│       │   ├── lib/            auth, router, Zod contract, SessionClient, markers, question detector
+│       │   ├── test/           Fake SessionClient, auth fixtures and fixture loader
+│       │   ├── App.tsx         Lecture workspace
+│       │   ├── AppRoot.tsx     Auth gate and page routing
 │       │   └── main.tsx        Entry point
 │       ├── components.json   shadcn/ui configuration
 │       ├── tailwind.config.js
@@ -371,7 +428,10 @@ in the walking-skeleton tickets.
 ## WebSocket contract and session lifecycle
 
 The realtime browser/server seam is `GET /ws`. Material uploads use the REST endpoints described
-below. Every JSON event has a `type` field; both sides validate events against the same shapes:
+below. Both require the Sotto login cookie: without it `/ws` closes with code 1008 and material
+REST routes return 401. A lecture session belongs to the user who created it; another user cannot
+restore it and receives `session_not_found` or 404. Every JSON event has a `type` field; both sides
+validate events against the same shapes:
 
 - API: Pydantic discriminated unions in `apps/api/app/events.py`.
 - Web: Zod discriminated unions in `apps/web/src/lib/contracts.ts`.
@@ -388,14 +448,15 @@ lecture `context`, at most 4000 characters), and `answer.request` (optional
 
 Session behavior:
 
-- `session.start` creates an in-memory session and returns `session.started` with a unique
-  `sessionId`, ISO 8601 `startedAt`, the lecture `context` and `restored: false`.
+- `session.start` creates an in-memory session owned by the current user and returns
+  `session.started` with a unique `sessionId`, ISO 8601 `startedAt`, the lecture `context` and
+  `restored: false`.
 - `session.stop` pauses recording: it finalizes the current phrase, stops the audio pipeline and
   returns `session.paused`. The transcript, materials and connection stay alive.
-- `session.restore` attaches to an existing session by id, returns `session.started` with
+- `session.restore` attaches to an existing owned session by id, returns `session.started` with
   `restored: true`, sends the stored answer history as `answer.history`, and replays every final
-  phrase as `transcript.final`. An unknown or idle-expired session returns the recoverable
-  `session_not_found` error.
+  phrase as `transcript.final`. An unknown, idle-expired, or other user's session returns the
+  recoverable `session_not_found` error.
 - `session.reset` ends the current session with `session.ended` and starts a fresh one with
   `session.started`.
 - `session.context` replaces the lecture context of the current session, so context typed before
@@ -403,7 +464,8 @@ Session behavior:
   returns the recoverable `session_not_found` error.
 - Invalid JSON, unknown event types, a context longer than 4000 characters, and most lifecycle
   events before a session exists return an `error` (`invalid_event`) and keep the socket open.
-- Closing the socket pauses the session instead of removing it.
+- Closing the socket stops recording but keeps the session. The same user can restore it within
+  the idle TTL; another user gets a fresh session.
 - The maximum session duration is 4 hours: the server sends `session_limit`, then `session.ended`,
   and clears the session, including when a client tries to restore an expired session. The clock
   and limits are injectable, so tests advance time instead of waiting.
@@ -468,6 +530,8 @@ same interface.
 
 ### Material uploads
 
+- All material routes require the Sotto login cookie. A guest gets 401, and a session owned by
+  another user gets 404 with «Сессия не найдена.».
 - `POST /api/materials` accepts a raw file body with `X-Session-Id` and URL-encoded `X-Filename`.
   The legacy `/api/slides` path stays as a hidden alias for pages loaded before the rename.
 - `GET /api/materials` lists the current files with `X-Session-Id`, so a restored session can rebuild
@@ -494,9 +558,9 @@ same interface.
 
 GitHub Actions runs on every push and pull request to `main`:
 
-- **Backend** — `uv sync --frozen --python 3.13`, `ruff check`, `ruff format --check`, `mypy`,
+- **Backend**: `uv sync --frozen --python 3.13`, `ruff check`, `ruff format --check`, `mypy`,
   `pytest`.
-- **Frontend** — `npm ci`, ESLint, `tsc --noEmit`, Vitest, production build.
+- **Frontend**: `npm ci`, ESLint, `tsc --noEmit`, Vitest, production build.
 
 No API keys or secrets are needed in CI. Backend tests use the FastAPI test client and an
 injected clock; frontend tests use a fake `SessionClient` and a mocked `fetch`. Both jobs

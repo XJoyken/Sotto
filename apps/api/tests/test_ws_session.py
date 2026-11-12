@@ -23,9 +23,9 @@ from app.events import (
     server_event_adapter,
 )
 from app.llm import FakeLLM
-from app.main import create_app
 from app.sessions import SessionManager
 from app.transcript import TranscriptLine
+from tests.support import TEST_USER_ID, create_test_app
 
 
 class FakeClock:
@@ -54,7 +54,7 @@ def receive_until_answer_done(socket: WebSocketTestSession) -> list[ServerEvent]
 
 def test_session_start_returns_unique_id_and_iso_started_at() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
@@ -86,7 +86,7 @@ def test_session_start_returns_unique_id_and_iso_started_at() -> None:
 def test_session_stop_pauses_recording_and_keeps_the_session() -> None:
     clock = FakeClock()
     llm = FakeLLM()
-    app = create_app(
+    app = create_test_app(
         clock=clock,
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -133,7 +133,7 @@ def test_session_stop_pauses_recording_and_keeps_the_session() -> None:
 def test_answer_request_without_a_question_uses_the_last_two_transcript_sentences() -> None:
     clock = FakeClock()
     llm = FakeLLM()
-    app = create_app(
+    app = create_test_app(
         clock=clock,
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -174,7 +174,7 @@ def test_answer_request_without_a_question_uses_the_last_two_transcript_sentence
 def test_disconnect_keeps_the_session_and_restore_returns_its_transcript() -> None:
     clock = FakeClock()
     llm = FakeLLM()
-    app = create_app(
+    app = create_test_app(
         clock=clock,
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -248,7 +248,7 @@ def test_disconnect_keeps_the_session_and_restore_returns_its_transcript() -> No
 def test_context_update_is_stored_and_used_in_answers() -> None:
     clock = FakeClock()
     llm = FakeLLM()
-    app = create_app(
+    app = create_test_app(
         clock=clock,
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -276,7 +276,7 @@ def test_context_update_is_stored_and_used_in_answers() -> None:
 
 def test_context_update_survives_restore() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
@@ -300,7 +300,7 @@ def test_context_update_survives_restore() -> None:
 
 
 def test_context_update_without_a_session_returns_session_not_found() -> None:
-    app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
+    app = create_test_app(clock=FakeClock(), sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.context", "context": "Тема до старта"})
@@ -317,7 +317,7 @@ def test_context_update_without_a_session_returns_session_not_found() -> None:
 
 def test_pause_does_not_cancel_an_in_flight_answer() -> None:
     llm = FakeLLM(delay_seconds=5.0)
-    app = create_app(
+    app = create_test_app(
         clock=FakeClock(),
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -345,7 +345,7 @@ def test_pause_does_not_cancel_an_in_flight_answer() -> None:
 
 def test_restore_does_not_cancel_an_in_flight_answer() -> None:
     llm = FakeLLM(delay_seconds=5.0)
-    app = create_app(
+    app = create_test_app(
         clock=FakeClock(),
         sweeper_interval_seconds=None,
         llm_provider=llm,
@@ -376,7 +376,7 @@ def test_restore_does_not_cancel_an_in_flight_answer() -> None:
 
 
 def test_restore_of_an_unknown_session_returns_a_recoverable_error() -> None:
-    app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
+    app = create_test_app(clock=FakeClock(), sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.restore", "sessionId": "missing"})
@@ -394,7 +394,7 @@ def test_restore_of_an_unknown_session_returns_a_recoverable_error() -> None:
 
 def test_restore_of_an_expired_by_duration_session_ends_it() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
@@ -422,7 +422,7 @@ def test_restore_of_an_expired_by_duration_session_ends_it() -> None:
 
 def test_reset_ends_the_current_session_and_starts_a_new_one() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.start", "context": "Старая тема"})
@@ -470,7 +470,7 @@ def test_reset_ends_the_current_session_and_starts_a_new_one() -> None:
 
 def test_invalid_json_unknown_type_and_oversized_context_keep_connection_open() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_text("{not json")
@@ -509,7 +509,7 @@ def test_invalid_json_unknown_type_and_oversized_context_keep_connection_open() 
 
 
 def test_client_events_before_start_return_error_without_closing_connection() -> None:
-    app = create_app(clock=FakeClock(), sweeper_interval_seconds=None)
+    app = create_test_app(clock=FakeClock(), sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         for event in (
@@ -537,7 +537,7 @@ def test_client_events_before_start_return_error_without_closing_connection() ->
 
 def test_session_limit_ends_session_after_four_hours() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.start"})
@@ -566,7 +566,7 @@ def test_session_limit_ends_session_after_four_hours() -> None:
 def test_sweeper_removes_sessions_idle_for_one_hour() -> None:
     clock = FakeClock()
     manager = SessionManager(clock=clock)
-    session = manager.start("Тема занятия")
+    session = manager.start("Тема занятия", TEST_USER_ID)
 
     clock.advance(timedelta(hours=1) - timedelta(milliseconds=1))
     assert manager.sweep_idle() == []
@@ -580,7 +580,7 @@ def test_sweeper_removes_sessions_idle_for_one_hour() -> None:
 def test_sweeper_keeps_session_active_with_recent_activity() -> None:
     clock = FakeClock()
     manager = SessionManager(clock=clock)
-    session = manager.start("Тема занятия")
+    session = manager.start("Тема занятия", TEST_USER_ID)
 
     clock.advance(timedelta(minutes=59))
     manager.touch(session.session_id)
@@ -594,7 +594,7 @@ def test_sweeper_keeps_session_active_with_recent_activity() -> None:
 
 def test_background_sweeper_removes_idle_session_and_connection_stays_open() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=0.01)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=0.01)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.start"})
@@ -619,7 +619,7 @@ def test_background_sweeper_removes_idle_session_and_connection_stays_open() -> 
 
 def test_audio_frame_after_four_hours_ends_the_session_without_a_json_event() -> None:
     clock = FakeClock()
-    app = create_app(clock=clock, sweeper_interval_seconds=None)
+    app = create_test_app(clock=clock, sweeper_interval_seconds=None)
 
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.start"})
@@ -642,7 +642,7 @@ def test_audio_frame_after_four_hours_ends_the_session_without_a_json_event() ->
 
 
 def test_websocket_rejects_origins_outside_the_allow_list() -> None:
-    app = create_app(
+    app = create_test_app(
         settings=Settings(allowed_origins="http://localhost:5173"),
         clock=FakeClock(),
         sweeper_interval_seconds=None,
@@ -657,7 +657,7 @@ def test_websocket_rejects_origins_outside_the_allow_list() -> None:
 
 
 def test_websocket_accepts_a_configured_origin() -> None:
-    app = create_app(
+    app = create_test_app(
         settings=Settings(allowed_origins="http://localhost:5173"),
         clock=FakeClock(),
         sweeper_interval_seconds=None,
@@ -681,7 +681,7 @@ def test_default_origins_include_the_local_caddy_origin() -> None:
 
 
 def test_health_allows_the_configured_cors_origin() -> None:
-    app = create_app(
+    app = create_test_app(
         settings=Settings(allowed_origins="http://localhost:5173"),
         clock=FakeClock(),
         sweeper_interval_seconds=None,

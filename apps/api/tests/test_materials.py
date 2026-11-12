@@ -23,8 +23,8 @@ from app.events import (
     server_event_adapter,
 )
 from app.llm import FakeLLM
-from app.main import create_app
 from app.materials import MaterialError, SessionMaterials
+from tests.support import TEST_USER_ID, create_test_app
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake png body"
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"fake jpeg body"
@@ -76,7 +76,7 @@ def docx_bytes(text: str) -> bytes:
 
 @contextmanager
 def websocket_session(llm: FakeLLM) -> Iterator[tuple[TestClient, WebSocketTestSession, str]]:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=llm)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=llm)
     with TestClient(app) as client, client.websocket_connect("/ws") as socket:
         socket.send_json({"type": "session.start", "context": "Контекст лекции"})
         started = server_event_adapter.validate_python(socket.receive_json())
@@ -202,8 +202,8 @@ def test_prompt_excerpt_truncates_and_labels_files() -> None:
 
 
 def test_upload_list_delete_and_missing_session() -> None:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start("Контекст")
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start("Контекст", TEST_USER_ID)
 
     with TestClient(app) as client:
         missing = client.post(
@@ -246,8 +246,8 @@ def test_upload_list_delete_and_missing_session() -> None:
 
 
 def test_photo_upload_returns_metadata_and_keeps_bytes() -> None:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         response = upload(client, session.session_id, "доска.png", PNG_BYTES)
@@ -263,8 +263,8 @@ def test_photo_upload_returns_metadata_and_keeps_bytes() -> None:
 
 
 def test_legacy_slides_endpoint_still_lists_materials() -> None:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         response = upload(
@@ -286,8 +286,8 @@ def test_legacy_slides_endpoint_still_lists_materials() -> None:
 
 
 def test_upload_errors_for_bad_type() -> None:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         response = upload(client, session.session_id, "slides.exe", b"data")
@@ -298,8 +298,8 @@ def test_upload_errors_for_bad_type() -> None:
 
 
 def test_ten_files_are_allowed_and_the_eleventh_is_rejected() -> None:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         for number in range(10):
@@ -318,8 +318,8 @@ def test_ten_files_are_allowed_and_the_eleventh_is_rejected() -> None:
 
 
 def test_upload_and_delete_work_before_during_and_after_recording() -> None:
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         before = upload(client, session.session_id, "before.txt", b"before")
@@ -435,8 +435,8 @@ def test_upload_does_not_create_files_on_disk(
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     before = {str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*") if path.is_file()}
 
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
     with TestClient(app) as client:
         response = upload(client, session.session_id, "notes.txt", b"no disk")
         photo = upload(client, session.session_id, "board.gif", GIF_BYTES)
@@ -515,8 +515,8 @@ def test_materials_list_after_restore_includes_photo_metadata() -> None:
 
 def test_endpoint_rejects_oversized_body(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.main.MAX_FILE_BYTES", 5)
-    app = create_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
-    session = app.state.session_manager.start(None)
+    app = create_test_app(sweeper_interval_seconds=None, llm_provider=FakeLLM())
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         response = upload(client, session.session_id, "notes.txt", b"123456")
@@ -526,12 +526,12 @@ def test_endpoint_rejects_oversized_body(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_photo_preview_serves_stored_bytes_with_the_photo_mime_type() -> None:
     converter = FakePreviewConverter()
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=converter,
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         uploaded = upload(client, session.session_id, "доска.png", PNG_BYTES)
@@ -559,12 +559,12 @@ def test_photo_preview_serves_stored_bytes_with_the_photo_mime_type() -> None:
 )
 def test_document_preview_is_converted_once_at_upload(filename: str, data: bytes) -> None:
     converter = FakePreviewConverter()
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=converter,
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         uploaded = upload(client, session.session_id, filename, data)
@@ -585,12 +585,12 @@ def test_document_preview_is_converted_once_at_upload(filename: str, data: bytes
 @pytest.mark.parametrize("filename", ["notes.txt", "outline.md"])
 def test_text_materials_have_no_preview(filename: str) -> None:
     converter = FakePreviewConverter()
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=converter,
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         uploaded = upload(client, session.session_id, filename, b"lecture text")
@@ -615,12 +615,12 @@ def test_text_materials_have_no_preview(filename: str) -> None:
 def test_upload_succeeds_without_a_preview_when_conversion_fails(
     converter: FakePreviewConverter | ExplodingPreviewConverter,
 ) -> None:
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=converter,
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         uploaded = upload(client, session.session_id, "notes.docx", docx_bytes("Текст"))
@@ -643,12 +643,12 @@ def test_upload_succeeds_without_a_preview_when_conversion_fails(
 
 def test_material_content_serves_the_original_pdf_for_viewing() -> None:
     data = pdf_bytes("PDF lecture text")
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=FakePreviewConverter(),
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         uploaded = upload(client, session.session_id, "лекция.pdf", data)
@@ -667,12 +667,12 @@ def test_material_content_serves_the_original_pdf_for_viewing() -> None:
 
 
 def test_preview_and_content_reject_unknown_files_and_sessions() -> None:
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=FakePreviewConverter(),
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         no_header = client.get(f"/api/materials/{'x'}/preview")
@@ -692,12 +692,12 @@ def test_preview_and_content_reject_unknown_files_and_sessions() -> None:
 
 
 def test_legacy_slides_alias_serves_preview_and_content() -> None:
-    app = create_app(
+    app = create_test_app(
         sweeper_interval_seconds=None,
         llm_provider=FakeLLM(),
         preview_converter=FakePreviewConverter(),
     )
-    session = app.state.session_manager.start(None)
+    session = app.state.session_manager.start(None, TEST_USER_ID)
 
     with TestClient(app) as client:
         uploaded = upload(
