@@ -7,7 +7,7 @@ from typing import Protocol, cast
 from urllib.parse import urlparse
 
 from authlib.integrations.starlette_client import OAuth
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -233,11 +233,11 @@ def create_auth_router(
             next_path = "/"
         return RedirectResponse(next_path, status_code=303)
 
-    @router.get("/me", response_model=UserResponse)
-    def me(request: Request) -> UserResponse:
+    @router.get("/me", response_model=UserResponse | None)
+    def me(request: Request) -> UserResponse | None:
         user = current_user.resolve_http(request)
         if user is None:
-            raise HTTPException(status_code=401, detail="Требуется вход.")
+            return None
         return UserResponse.from_user(user)
 
     @router.post("/logout", status_code=204)

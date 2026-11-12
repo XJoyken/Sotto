@@ -96,10 +96,12 @@ def test_auth_config_reports_whether_google_is_configured() -> None:
         assert client.get("/api/auth/config").json() == {"google": True}
 
 
-def test_me_requires_a_login_session() -> None:
+def test_me_returns_null_without_a_login_session() -> None:
     store = SQLiteUserStore(":memory:")
     with TestClient(_app(oauth=None, store=store)) as client:
-        assert client.get("/api/auth/me").status_code == 401
+        response = client.get("/api/auth/me")
+        assert response.status_code == 200
+        assert response.json() is None
 
 
 def test_google_login_creates_a_user_and_me_returns_the_public_profile() -> None:
@@ -161,7 +163,7 @@ def test_logout_clears_the_login_session() -> None:
         assert client.get("/api/auth/me").status_code == 200
 
         assert client.post("/api/auth/logout").status_code == 204
-        assert client.get("/api/auth/me").status_code == 401
+        assert client.get("/api/auth/me").json() is None
 
 
 def test_login_without_google_credentials_redirects_to_a_clear_error() -> None:
@@ -180,7 +182,7 @@ def test_oauth_failure_redirects_to_the_login_page() -> None:
         response = _callback(client)
         assert response.status_code == 303
         assert response.headers["location"] == "/login?error=oauth"
-        assert client.get("/api/auth/me").status_code == 401
+        assert client.get("/api/auth/me").json() is None
 
 
 def test_unsafe_next_is_ignored() -> None:

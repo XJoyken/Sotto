@@ -9,6 +9,7 @@ import {
   type DragEvent,
 } from "react"
 
+import { AccountMenu } from "@/components/account-menu"
 import { AnswerHistory, type StreamingAnswer } from "@/components/answer-history"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -19,9 +20,16 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { MaterialCard } from "@/components/material-card"
+import {
+  dangerButtonClass,
+  focusRingClass,
+  primaryButtonClass,
+  secondaryButtonClass,
+} from "@/components/ui/button-styles"
 import { UnansweredQuestions } from "@/components/unanswered-questions"
 import { MicrophoneAudioCapture, type AudioCapture } from "@/lib/audioCapture"
 import { presentAnswer } from "@/lib/answerMarkers"
+import type { AuthUser } from "@/lib/auth"
 import { MAX_CONTEXT_CHARS, type AnswerRecord } from "@/lib/contracts"
 import { responseError } from "@/lib/http"
 import {
@@ -85,6 +93,8 @@ type AppProps = {
   createSessionClient?: () => SessionClient
   createAudioCapture?: () => AudioCapture
   createWakeLock?: () => WakeLockManager
+  user?: AuthUser | null
+  onLogout?: () => Promise<void> | void
 }
 
 const connectionLabels: Record<ConnectionStatus, string> = {
@@ -155,18 +165,6 @@ const microphoneLabels: Record<MicrophoneState, string> = {
   requesting: "запрашивается…",
   on: "включён",
 }
-
-const focusRingClass =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-
-const primaryButtonClass =
-  `inline-flex min-h-11 items-center justify-center rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 ${focusRingClass}`
-
-const secondaryButtonClass =
-  `inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-5 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50 ${focusRingClass}`
-
-const dangerButtonClass =
-  `inline-flex min-h-11 items-center justify-center rounded-md bg-destructive px-5 text-sm font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:pointer-events-none disabled:opacity-50 ${focusRingClass}`
 
 const microphoneError =
   "Не удалось получить доступ к микрофону. Разрешите доступ в настройках браузера и попробуйте снова."
@@ -337,6 +335,8 @@ export function App({
   createSessionClient = () => new WebSocketSessionClient(),
   createAudioCapture = () => new MicrophoneAudioCapture(),
   createWakeLock = () => new BrowserWakeLockManager(),
+  user = null,
+  onLogout,
 }: AppProps = {}) {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" })
   const [client] = useState<SessionClient>(createSessionClient)
@@ -1321,9 +1321,13 @@ export function App({
             />
             Sotto
           </span>
-          <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
-            Пилот
-          </span>
+          {user !== null ? (
+            <AccountMenu user={user} onLogout={onLogout ?? (() => undefined)} />
+          ) : (
+            <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
+              Пилот
+            </span>
+          )}
         </header>
 
         <div className="space-y-2">
