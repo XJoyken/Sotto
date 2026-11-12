@@ -83,9 +83,7 @@ def test_owner_can_restore_their_lecture_after_reconnect() -> None:
     with TestClient(app) as client:
         session_id = start_session(client)
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.restore", "sessionId": session_id}
-            )
+            socket.send_json({"type": "session.restore", "sessionId": session_id})
             event = receive_event(socket)
 
     assert isinstance(event, SessionStartedEvent)
@@ -101,9 +99,7 @@ def test_another_user_cannot_restore_the_lecture() -> None:
         session_id = start_session(client)
         provider.user = USER_B
         with client.websocket_connect("/ws") as socket:
-            socket.send_json(
-                {"type": "session.restore", "sessionId": session_id}
-            )
+            socket.send_json({"type": "session.restore", "sessionId": session_id})
             event = receive_event(socket)
 
     assert isinstance(event, ErrorEvent)
