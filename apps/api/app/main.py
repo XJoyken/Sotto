@@ -20,11 +20,19 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
+from starlette.middleware.sessions import SessionMiddleware
 
 from app import __version__
 from app.answers import AnswerOutcome, AnswerRecord
 from app.asr import ASRProvider
 from app.audio import AudioConfig, SileroVAD
+from app.auth import (
+    CurrentUserProvider,
+    GoogleOAuth,
+    SessionCookieUserProvider,
+    build_google_oauth,
+    create_auth_router,
+)
 from app.config import Settings, build_asr_provider, build_llm_provider
 from app.events import (
     MAX_CONTEXT_CHARS,
@@ -56,6 +64,7 @@ from app.materials import MAX_FILE_BYTES, MaterialError, MaterialFile, MaterialK
 from app.pipeline import AudioPipeline, VADFactory
 from app.previews import LibreOfficePreviewConverter, PreviewConverter
 from app.sessions import Clock, Session, SessionLimits, SessionManager, SystemClock
+from app.users import SQLiteUserStore, UserStore
 
 MAX_AUDIO_FRAME_BYTES = 64 * 1024
 LLM_FAILURE_MESSAGE = "Не удалось получить ответ. Попробуйте ещё раз."
@@ -105,6 +114,9 @@ def create_app(
     llm_provider: LLMProvider | None = None,
     audio_config: AudioConfig | None = None,
     preview_converter: PreviewConverter | None = None,
+    user_store: UserStore | None = None,
+    current_user_provider: CurrentUserProvider | None = None,
+    google_oauth: GoogleOAuth | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else Settings()
     configure_logging(resolved_settings.log_level)
@@ -121,6 +133,23 @@ def create_app(
     resolved_preview_converter = (
         preview_converter if preview_converter is not None else LibreOfficePreviewConverter()
     )
+    resolved_user_store = (
+        user_store if user_store is not None else SQLiteUserStore(resolved_settings.sqlite_path)
+    )
+    resolved_google_oauth = (
+        google_oauth if google_oauth is not None else build_google_oauth(resolved_settings)
+    )
+    resolved_current_user = (
+        current_user_provider
+        if current_user_provider is not None
+        else SessionCookieUserProvider(resolved_user_store)
+    )
+    session_secret = resolved_settings.session_secret.get_secret_value()
+    if resolved_settings.session_cookie_secure and session_secret.startswith("sotto-dev-"):
+        raise RuntimeError(
+            "SESSION_SECRET must be set when SESSION_COOKIE_SECURE=true. "
+            "Generate a long random value and put it in the environment."
+        )
     session_manager = SessionManager(
         clock=resolved_clock,
         limits=limits,
@@ -143,6 +172,7 @@ def create_app(
                     await sweeper
             await resolved_asr.aclose()
             await resolved_llm.aclose()
+            resolved_user_store.close()
 
     app = FastAPI(title="Sotto API", version=__version__, lifespan=lifespan)
     app.add_middleware(
@@ -150,6 +180,14 @@ def create_app(
         allow_origins=allowed_origins,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=session_secret,
+        session_cookie="sotto_session",
+        max_age=resolved_settings.session_max_age_seconds,
+        same_site="lax",
+        https_only=resolved_settings.session_cookie_secure,
     )
     app.state.session_manager = session_manager
     app.state.clock = resolved_clock
@@ -159,6 +197,18 @@ def create_app(
     app.state.llm_provider = resolved_llm
     app.state.vad_factory = resolved_vad_factory
     app.state.preview_converter = resolved_preview_converter
+    app.state.user_store = resolved_user_store
+    app.state.current_user_provider = resolved_current_user
+    app.state.google_oauth = resolved_google_oauth
+    app.include_router(
+        create_auth_router(
+            settings=resolved_settings,
+            users=resolved_user_store,
+            current_user=resolved_current_user,
+            google_oauth=resolved_google_oauth,
+            clock=resolved_clock,
+        )
+    )
 
     @app.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:

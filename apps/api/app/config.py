@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     allowed_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080"
     )
+
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_redirect_uri: str = "http://localhost:8080/api/auth/google/callback"
+    session_secret: SecretStr = SecretStr("sotto-dev-session-secret-change-me")
+    session_cookie_secure: bool = False
+    session_max_age_seconds: int = 30 * 24 * 60 * 60
+    sqlite_path: str = "data/sotto.db"
+
     log_level: str = "INFO"
     log_transcript: bool = False
 
