@@ -237,6 +237,9 @@ WebSocket, so Access can be removed later.
 7. Back up the SQLite file before updates. The app creates it with mode 0600 and keeps it out of
    git. Lecture sessions stay in memory and are lost on restart.
 
+On the Mac fallback, `./scripts/setup-google-oauth.sh` walks through the same steps, writes the
+values to `$HOME/.config/sotto/sotto.env`, restarts the local API and checks `/api/auth/config`.
+
 If `/api/auth/config` returns `{"google":false}`, the client ID or secret is missing or empty.
 The login page stays usable, but the Google button is disabled. The public smoke expects a 403 on
 an unauthenticated `/ws` handshake; the authenticated WebSocket is verified manually through the

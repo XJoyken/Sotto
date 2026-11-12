@@ -23,3 +23,4 @@
 ## Comments
 
 - 2026-11-12: Код готов, fake OAuth и API-тесты зелёные. Остался внешний шаг: создать Google Cloud OAuth client, добавить redirect URIs и test users, затем положить credentials в env и проверить живой вход.
+- 2026-11-12: Добавлен `scripts/setup-google-oauth.sh`. Wizard открывает Google Cloud, ведёт по consent screen и OAuth client, скрыто принимает client secret, пишет env, перезапускает API и проверяет `/api/auth/config`. Живой вход и test users остаются за человеком.

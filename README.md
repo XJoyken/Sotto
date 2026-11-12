@@ -131,10 +131,13 @@ Testing mode:
 - `http://localhost:5173/api/auth/google/callback` for the Vite dev server.
 - `https://sotto.xjoyken.dev/api/auth/google/callback` for production.
 
-Set the values from `.env.example`; the production runbook has the full checklist. Without
-`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the app still starts, `/api/auth/config` returns
-`google: false`, and the login page shows that Google sign-in is unavailable. The API tests use a
-fake OAuth provider, so they do not need Google credentials.
+Set the values from `.env.example`; the production runbook has the full checklist. On the Mac
+fallback, run `./scripts/setup-google-oauth.sh`: it opens the Google Cloud pages, captures the
+client ID and secret without echoing them, writes `$HOME/.config/sotto/sotto.env`, restarts the
+API and checks `/api/auth/config`. Use `SOTTO_ENV_FILE=.env ./scripts/setup-google-oauth.sh` for a
+repository-local env file. Without `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the app still
+starts, `/api/auth/config` returns `google: false`, and the login page shows that Google sign-in
+is unavailable. The API tests use a fake OAuth provider, so they do not need Google credentials.
 
 The user database defaults to `data/sotto.db` next to the API. Production should set
 `SQLITE_PATH` to a persistent path outside the repository with file mode 0600. Cloudflare Access
@@ -420,6 +423,7 @@ in the walking-skeleton tickets.
 │   ├── client/               One JSON fixture per client event
 │   └── server/               One JSON fixture per server event
 ├── deploy/                   Oracle + Caddy + Cloudflare Tunnel artifacts
+├── scripts/                  Setup wizards, including Google OAuth for the Mac fallback
 ├── .github/workflows/ci.yml  Backend and frontend CI jobs
 ├── .env.example
 └── package.json              npm workspaces and root commands
